@@ -123,10 +123,12 @@ export class AudioSys {
     node.buffer=this.buffers.get(name);
     node.playbackRate.value=o.rate??1;
     gain.gain.value=volume;
-    node.connect(gain);gain.connect(this.sfx);
+    node.connect(gain);
+    const pan=Number.isFinite(o.pan)&&ctx.createStereoPanner?ctx.createStereoPanner():null;
+    if(pan){pan.pan.value=o.pan;gain.connect(pan);pan.connect(this.sfx);}else gain.connect(this.sfx);
     if(o.reverb)gain.connect(this.reverb);
     this.voices.add(node);
-    node.onended=()=>{this.voices.delete(node);node.disconnect();gain.disconnect();};
+    node.onended=()=>{this.voices.delete(node);node.disconnect();gain.disconnect();pan?.disconnect();};
     node.start(t);
     return true;
   }

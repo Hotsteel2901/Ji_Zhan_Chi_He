@@ -21,7 +21,10 @@ import {
 } from './src/config.mjs';
 import { clamp, damp, mulberry32, hashStr } from './src/util.mjs';
 import { World } from './src/world/world.mjs';
-import { airStep, relayProgress, tideBonus } from './src/world/tide.mjs';
+import { airStep, relayProgress } from './src/world/tide.mjs';
+import { ARENA, SECTORS, newCampaign, progress, canBoot, canTake, clue } from './src/world/campaign.mjs';
+import { heightAt, sectorFor } from './src/world/layout.mjs';
+import { stepWarden, tuneWarden, phaseOf, wardenDirective } from './src/warden.mjs';
 import { materials } from './src/world/build.mjs';
 import { WaterSystem } from './src/water.mjs';
 import { FX } from './src/fx.mjs';
@@ -257,24 +260,25 @@ const game = {
   pulseRings: [],
   quest: { stage: 0, kills: 0, crates: 0, pulses: 0, sideDone: new Set(), stageDone: new Set() },
   questUiT: 0,
-  musicMood: 0,
+  musicMood: 0, archive:newCampaign(),visitedSectors:new Set(),intel:null,
 };
 
 // ============================================================
 //  任务链 / 支线
 // ============================================================
 const QUEST_MAIN = [
-  { id: 'shards4', title: '回声初响', desc: '在池核中收集 4 枚回声碎片', target: 4, get: () => game.collected.size },
-  { id: 'shards8', title: '深水回响', desc: '继续深入，收集 8 枚回声碎片', target: 8, get: () => game.collected.size },
-  { id: 'shards12', title: '信标共鸣', desc: '集齐 12 枚碎片，点亮穹顶信标', target: 12, get: () => game.collected.size },
-  { id: 'warden', title: '守潮者', desc: '击碎封锁信标的守潮者', target: 1, get: () => game.bossDefeated ? 1 : 0 },
-  { id: 'escape', title: '离开池核', desc: '进入穹顶信标，逃出激战池核', target: 1, get: () => game.state === 'win' ? 1 : 0 },
+  { id:'survey',title:'听见池核',desc:'可先在中庭测绘台读取布局，亦可直接找一枚碎片。',target:1,get:()=>+game.archive.flags.has('survey')+(game.collected.size>0?1:0) },
+  { id:'districts',title:'三路寻回',desc:'找回十二枚碎片。按 G / 线索可主动求助；留意各区铭牌、水位与回声。',target:12,get:()=>game.collected.size },
+  { id:'systems',title:'疏通池核',desc:'接通听潮、虹吸和东西分压；在总腔池核总控同步三路。',target:1,get:()=>+game.archive.flags.has('core') },
+  { id:'warden',title:'守潮者',desc:'活用读取预告、分压柱、水压岛，逐段破开守潮者。',target:1,get:()=>+game.bossDefeated },
+  { id:'escape',title:'进入池核',desc:'从守潮者身后进入池核内腔，完成终次排潮。',target:1,get:()=>+(game.state==='win') },
+
 ];
 
 const QUEST_SIDE = [
   { id: 'kills', title: '清剿溺影', desc: '击杀 20 只溺影', target: 20, get: () => game.kills, reward: () => { weapons.addAmmoAll(45); ui.toast('支线完成 · 全武器弹药 +45', 'good'); } },
-  { id: 'rooms', title: '测绘池核', desc: '踏查 14 个测绘区', target: 14, get: () => world.visits.size, reward: () => { player.heal(30); ui.toast('支线完成 · 生命 +30', 'good'); } },
-  { id: 'relays', title: '双站复位', desc: '校准两座潮汐站', target: 2, get: () => world.relays.filter(r=>r.on).length, reward: () => ui.toast('双站已连接 · 守潮者活力下降 28%', 'good') },
+  { id: 'rooms', title: '测绘池核', desc: '踏查全部 10 个主区', target: 10, get: () => game.visitedSectors.size, reward: () => { player.heal(30); ui.toast('支线完成 · 生命 +30', 'good'); } },
+  { id: 'relays', title: '双站复位', desc: '校准两座潮汐站', target: 2, get: () => world.relays.filter(r=>r.on).length, reward: () => ui.toast('双站已连接 · 分压柱校准更快，水压岛面积扩大', 'good') },
   { id: 'crates', title: '搜刮补给', desc: '打开 2 个武器补给箱', target: 2, get: () => game.quest.crates, reward: () => { player.echo = Math.min(player.echoMax, player.echo + 1); ui.toast('支线完成 · 回声能量 +1', 'good'); } },
   { id: 'pulses', title: '释放回声', desc: '使用 3 次回声脉冲', target: 3, get: () => game.quest.pulses, reward: () => { weapons.addAmmoAll(30); ui.toast('支线完成 · 弹药 +30', 'good'); } },
 ];
@@ -314,6 +318,7 @@ function bindInput() {
     if (e.code === 'Digit3') weapons.switchTo(GUN_ORDER[2]);
     if (e.code === 'Digit4') weapons.switchTo(GUN_ORDER[3]);
     if (e.code === 'KeyF' && isPlaying()) useEchoPulse();
+    if (e.code === 'KeyG' && isPlaying()) showArchiveClue();
     if (e.code === 'Tab') { e.preventDefault(); toggleJournal(); }
     if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
       settings.exposure = clamp((settings.exposure ?? 78) - 5, 50, 120);
@@ -459,6 +464,7 @@ function bindTouchControls() {
   const fullEl = document.getElementById('touchFullscreen');
   const journalEl = document.getElementById('touchJournal');
   const relayEl = document.getElementById('touchInteract');
+  const clueEl=document.getElementById('touchClue');
   if (!lookEl || !touchStickEl) return;
 
   // ---- 视角拖动 ----
@@ -567,6 +573,7 @@ function bindTouchControls() {
   bindTap(weaponEl, () => weapons.nextWeapon(1));
   bindTap(touchEchoEl, () => useEchoPulse());
   bindTap(journalEl, () => toggleJournal());
+  bindTap(clueEl,()=>showArchiveClue());
 
   // 瞄准：跟随设置里的“按住 / 切换”方式
   if (touchAimEl) {
@@ -718,10 +725,10 @@ function buildShards() {
   plan.forEach((entry, i) => {
     const spot = { ...entry.spot };
     const vol = world.waterAt(spot.x, spot.z);
-    if (vol && spot.y < vol.surface) spot.y = vol.surface + 0.45;
+    if (vol && spot.y < vol.surface && entry.site.id!=='window') spot.y=Math.min(vol.surface+.15,spot.y+.50);
     const type = types[i % types.length];
     const group = makeShardMesh(rand, i, type);
-    const gemY = spot.y + 0.85;
+    const gemY=spot.y+(entry.site.id==='window'?.93:.75);
     group.position.set(spot.x, gemY, spot.z);
     scene.add(group);
     game.shards.push({ entry, group, baseY: gemY, collected: false, type, idx: i });
@@ -853,14 +860,11 @@ const exitGlow = (() => {
 // ------------------------------------------------------------
 function buildWeaponCrates() {
   const plan=world.cratePlan();
-  const place = (entry, kind) => {
-    const vol = world.waterAt(entry.spot.x, entry.spot.z);
-    let y = entry.spot.y;
-    if (vol && y < vol.surface) y = vol.surface + 0.1;
-    spawnPickup(kind, new THREE.Vector3(entry.spot.x, y + 0.45, entry.spot.z), true);
-  };
-  place(plan[0], 'rifle');
-  place(plan[1], 'shotgun');
+  const kinds=['rifle','shotgun','ammo','health','ammo'];
+  plan.forEach((entry,i)=>{
+    const p=entry.spot;const wet=world.waterAt(p.x,p.z);
+    spawnPickup(kinds[i],new THREE.Vector3(p.x,Math.max(p.y,wet?.surface??p.y)+.48,p.z),i!==3);
+  });
 }
 
 const pickupGlowTex = (() => {
@@ -929,6 +933,7 @@ function hurtFrom(amount, sourcePos) {
 }
 
 enemies.onAttackPlayer = (e) => {
+  if(e.phaseState)return;
   hurtFrom(e.def.damage, e.pos);
   shake += 0.4;
   e.attackAnim = 0.3;
@@ -937,26 +942,13 @@ enemies.onProjectileHit = (p) => {
   hurtFrom(p.damage, p.mesh.position);
   shake += 0.25;
 };
-enemies.onBossSlamWind = (e, radius) => {
-  spawnPulseRing(e.pos, radius, 0xff5a44, 0.72, 0);
-};
-enemies.onBossSlam = (e, radius) => {
-  spawnPulseRing(e.pos, radius, 0xffcf7a, 1.2, 0.62);
-  shake += 0.95;
-  fx.burst(e.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffcf7a, 26, 5.5, 0.7, 0.08, { grav: 6, up: 0.4 });
-  const d = Math.hypot(player.pos.x - e.pos.x, player.pos.z - e.pos.z);
-  if (d < radius && Math.abs(player.pos.y - e.pos.y) < 3.0 && enemies.visible(e.pos,player.pos)) {
-    hurtFrom(e.def.damage * 1.4, e.pos);
-  }
-};
-enemies.onBossSummon = () => {
-  ui.toast('守潮者唤出了溺影', 'warn');
-  audio.growl('drowned');
-};
-enemies.onBossEnrage = () => {
-  ui.banner('守潮者 · 怒潮', 2.0);
-  audio.alarm();
-  spawnPulseRing(player.pos, 14, 0xff6a55, 0.8, 0.9);
+enemies.onWardenPhase=(e,phase)=>{
+  for(const p of world.pylons)p.active=false;
+  const label=phaseOf(e.phaseState).title;
+  world.setArenaFlood(phase===2);
+  audio.bossRoar();ui.banner(label,3.4);ui.toast(wardenDirective(e.phaseState),'warn');
+  const at=e.pos.clone();spawnPulseRing(at,10,phase===1?0x79eaff:0xfac88f,1.15);
+  player.heal(16);weapons.addAmmoAll(11);game.combatAlt=null;
 };
 enemies.onDeath = (e) => {
   game.kills++;
@@ -1051,7 +1043,7 @@ function applyShard(s) {
       audio.chime();
     }
   } else if (total >= SHARD_COUNT) {
-    activateExit();
+    ui.toast('十二枚已齐 · 三路接通后在总控启动池核', 'good');
   }
 }
 
@@ -1083,7 +1075,7 @@ function useEchoPulse() {
     e.vel.z += dir.z * 8.5;
     e.vel.y = Math.max(e.vel.y, 2.5);
     e.spottedT = Math.max(e.spottedT, 6);
-    enemies.damage(e, base * (1 - 0.4 * (d / radius)), 'body', e.pos.clone().add(new THREE.Vector3(0, 1.0, 0)), dir);
+    enemies.damage(e, base * (1 - 0.4 * (d / radius)), 'pulse', e.pos.clone().add(new THREE.Vector3(0, 1.0, 0)), dir);
     hit++;
   }
   spawnPulseRing(origin, radius, 0x9fe8ff, 1.0, 0);
@@ -1094,7 +1086,9 @@ function useEchoPulse() {
   ui.flashEcho();
   const tuned=world.relays.find(r=>!r.on && Math.hypot(r.x-origin.x,r.z-origin.z)<4.4 && Math.abs(r.y-origin.y)<2 && enemies.visible(origin,r));
   if(tuned) tuneRelay(tuned);
-  if (hit === 0 && !tuned) ui.toast('回声脉冲 · 范围内没有目标', '');
+  const device=world.terminals.find(t=>!t.on&&t.id!=='core'&&rangeTo(t,origin)<3.35&&Math.abs(t.y-origin.y)<1.45);
+  if(device)tuneTerminal(device);
+  if (hit === 0 && !tuned && !device) ui.toast('回声脉冲 · 范围内没有目标', '');
 }
 
 function spawnPulseRing(pos, radius, color = 0x9fe8ff, dur = 0.9, delay = 0) {
@@ -1177,11 +1171,12 @@ function spawnBossAtExit() {
   if (!spot) spot = { x: game.exitPos.x + 3, y: game.exitPos.y, z: game.exitPos.z };
   const e = enemies.spawn('warden', spot.x, spot.y + 0.06, spot.z);
   game.boss = e;
-  const penalty=tideBonus(world.relays.filter(r=>r.on).length);
-  e.hp*=penalty; e.maxHp*=penalty;
+  world.coreLevel=1.04;
+  player.heal(25);weapons.addAmmoAll(25);
+  e.sectorHome=e.pos.clone();
   audio.bossRoar();
   ui.banner('守潮者 · 潮母苏醒', 3.4);
-  ui.toast('它封锁了信标 —— 击败它才能离开', 'warn');
+  ui.toast('三段潮心 · 等甲缝开放，再沿压力柱与水压岛交战', 'warn');
   fx.burst(new THREE.Vector3(spot.x, spot.y + 1.8, spot.z), 0xffc858, 40, 6, 1.1, 0.09, { grav: 3 });
   shake += 0.6;
 }
@@ -1189,14 +1184,17 @@ function spawnBossAtExit() {
 function onBossDeath(e) {
   game.bossDefeated = true;
   game.exitUnlocked = true;
+  game.wardenResult=e.phaseState?{elapsed:e.phaseState.totalTime,events:e.phaseState.events.slice()}:null;
+  world.coreLevel=1.52;world.setArenaFlood(false);
+  for(const p of world.pylons)p.active=true;
   game.boss = null;
   game.slowmoT = 2.4;
   audio.bossDeath();
   setTimeout(() => audio.portalOpen(), 650);
   setExitState('open');
-  ui.setExitHint('出口信标已点亮 —— 前往穹顶信标');
-  ui.banner('守潮者已沉没 · 信标解锁', 4.0);
-  ui.toast('进入金色信标，离开激战池核', 'good');
+  ui.setExitHint('池核内腔已开放 —— 绕过玻璃心室进入');
+  ui.banner('守潮者已沉没 · 池核心室开启', 4.0);
+  ui.toast('绕过玻璃心室，进入池核背后的内腔', 'good');
   shake += 1.2;
   player.echo = player.echoMax;
   player.heal(35);
@@ -1257,7 +1255,7 @@ function refreshObjective() {
   if (side) ui.setSideQuest('支线 · ' + side.title + ' ' + Math.min(side.target, side.get()) + '/' + side.target);
   else ui.setSideQuest('支线全部完成');
   if (game.exitActive) {
-    ui.setExitHint(game.exitUnlocked ? '出口信标已点亮 —— 前往穹顶信标' : '信标被守潮者封锁 —— 击败它');
+    ui.setExitHint(game.exitUnlocked ? '池核内腔已开放 —— 绕过玻璃心室进入' : '信标被守潮者封锁 —— 击败它');
   }
 }
 
@@ -1265,6 +1263,7 @@ function buildJournalData() {
   const stage = QUEST_MAIN[Math.min(QUEST_MAIN.length - 1, game.quest.stage)];
   const m = Math.floor(elapsedRun / 60), s = Math.floor(elapsedRun % 60);
   return {
+    campaign:archiveLog(),
     stageIndex: game.quest.stage,
     main: QUEST_MAIN.map((q, i) => ({
       title: q.title, desc: q.desc, target: q.target,
@@ -1335,7 +1334,7 @@ let spawnRng = mulberry32(0x1234abcd);
 
 function updateSpawns(dt) {
   const grace = game.time > 8;
-  const target = grace ? Math.min(13, 4 + Math.floor(game.kills / 3) + Math.floor(game.time / 50)) : 0;
+  const target = grace ? (game.boss?.phaseState ? 2 : Math.min(10, 3 + Math.floor(game.kills / 3) + Math.floor(game.time / 70))) : 0;
   if (enemies.countAlive() >= target) return;
   if (spawnRng() > dt * 1.6) return;
   const typeRoll = spawnRng();
@@ -1415,10 +1414,12 @@ function updateShards(dt) {
     const disc = s.group.getObjectByName('disc');
     if (disc) { const k = 0.85 + Math.sin(t * 2.2 + s.entry.index) * 0.15; disc.scale.setScalar(k); }
     const beam = s.group.getObjectByName('beam');
-    if (beam) beam.material.opacity = 0.11 + Math.abs(Math.sin(t * 0.7 + s.entry.index)) * 0.03;
-    if (s.group.position.distanceTo(player.pos) < 1.75) {
+    if (beam) beam.visible=false;
+    const on=s.entry.site && canTake(game.archive,s.entry.site);
+    s.group.visible=on && s.group.position.distanceToSquared(player.pos)<65*65;
+    if (on && s.group.position.distanceTo(player.pos) < 1.72) {
       s.collected = true;
-      game.collected.add(s.entry.index);
+      game.collected.add(s.entry.index);game.archive.found.add(s.entry.site.id);
       game.collectOrder.push(s.type);
       scene.remove(s.group);
       const type = SHARD_TYPES[s.type] || SHARD_TYPES.tide;
@@ -1434,14 +1435,14 @@ function updateShards(dt) {
 }
 
 function activateExit() {
-  if (game.exitActive) return;
+  if (game.exitActive || !canBoot(game.archive)) return;
   game.exitActive = true;
   game.slowmoT = 2.4;
   audio.slowmo(true);
   audio.chime();
   setExitState('sealed');
-  ui.banner('信标共鸣 · 守潮者苏醒', 3.6);
-  ui.toast('穹顶信标被守潮者封锁 —— 击败它', 'warn');
+  ui.banner('池核同步 · 守潮者苏醒', 3.6);
+  ui.toast('通过三潮试炼才能进入池核心室', 'warn');
   ui.setExitHint('信标被守潮者封锁 —— 击败它');
   spawnBossAtExit();
 }
@@ -1449,7 +1450,7 @@ function activateExit() {
 function checkExit() {
   if (!game.exitActive || !game.exitUnlocked || !game.exitPos) return;
   if (game.exitPos.distanceTo(player.pos) < 2.8) {
-    winRun();
+    audio.sample('relay',.85);world.coreLevel=1.8;winRun();
   }
 }
 
@@ -1497,6 +1498,10 @@ function resetRunState() {
   game.streak = { n: 0, t: -9 };
   deathHandled = false;
   game.air=1; game.airTick=0; game.relayMeter=0;game.relayTarget=null;
+  game.archive=newCampaign();game.visitedSectors.clear();game.intel=null;clueHud.hidden=true;game.wardenResult=null;game.peal=0;game.coreHum=0;game.combatAlt=null;
+  for(const t of world.terminals)world.setTerminal(t,false);
+  world.setArenaFlood(false);
+  for(const p of world.pylons)p.active=false;
   world.visits.clear();world.lastDry={x:0,y:0,z:2};
   for(const r of world.relays)world.setRelay(r,false);
   player.onGround=false;player.coyote=0;player.jumpBuf=0;player.hurtCd=0;
@@ -1647,6 +1652,7 @@ function applySettings(save = false, key = null, value = null) {
   gradePass.uniforms.uVig.value = 0.42;
   setAAMode(settings.aa);
   camera.fov = settings.fov;
+  camera.far=settings.preset==='low'?86:settings.preset==='medium'?122:175;
   camera.updateProjectionMatrix();
   audio.applySettings();
   bgm.setVolume(settings.volMusic / 100);
@@ -1676,16 +1682,63 @@ function tuneRelay(r){
   player.heal(16);weapons.addAmmoAll(18);
   const v=world.waterVolumes.find(v=>(r.id==='west'?v.kind==='prism':v.kind==='undertow'));
   if(v)v.calm=true;
-  if(game.boss&&!game.boss.dying){
-    const before=game.boss.maxHp;
-    game.boss.maxHp=game.boss.def.hp*tideBonus(world.relays.filter(r=>r.on).length);
-    if(Number.isFinite(game.boss.maxHp))game.boss.hp=Math.min(game.boss.maxHp,game.boss.hp*game.boss.maxHp/before);
-  }
   const p=new THREE.Vector3(r.x,r.y,r.z);
   spawnPulseRing(p,6,r.color,.85);
   audio.sample('relay',.8); ui.toast(r.name+'复位 · 水流减缓 / 弹药与回声补给','good');
 }
-const airHud=document.getElementById('airHud'),airFill=document.getElementById('airFill'),relayHud=document.getElementById('relayHud');
+const airHud=document.getElementById('airHud'),airFill=document.getElementById('airFill'),relayHud=document.getElementById('relayHud'),clueHud=document.getElementById('campaignClue');
+const rangeTo=(p,r)=>Math.hypot(p.x-r.x,p.z-r.z);
+const actionHold=()=>keys.has('KeyE')||touch.interact;
+function showArchiveClue(){
+  const s=clue(game.archive,world.sites,player.pos);
+  if(s){
+    const inter=game.intel;
+    const rank=inter?.id===s.id?Math.min(3,inter.rank+1):1;
+    const area=SECTORS.find(x=>x[0]===s.area);
+    game.intel={id:s.id,rank,until:game.time+28,s,area};
+    game.archive.assist++;
+    const text=rank===1?'去 '+area[1]+'，留意「'+s.key+'」。':rank===2?s.hint:'寻找辅助已开启：靠近约 20 米后罗盘显示相对方向。'+(s.requires&&!canTake(game.archive,s)?' 先在虹吸井场降压。':'');
+    clueHud.textContent=text;clueHud.hidden=false;
+    audio.sample('shard',.34,{rate:.88});ui.toast(text,'');
+  }else{
+    const p=progress(game.archive), missing=[!p.echo?'西翼听潮耦合':null,!p.tide?'东翼虹吸标定':null,!game.archive.flags.has('press-west')?'西分压台':null,!game.archive.flags.has('press-east')?'东分压台':null].filter(Boolean);
+    const text=missing.length?'还未接通：'+missing.join(' / '):'三路已通，沿紫色指示线进入北侧总腔，在池核总控同步。';
+    clueHud.textContent=text;clueHud.hidden=false;
+    game.intel={until:game.time+24,rank:0};
+  }
+}
+function archiveLog(){
+  const p=progress(game.archive);
+  return {sector:sectorFor(player.pos.x,player.pos.z)?.name??'中庭',cards:[
+    '回声 '+p.counts.echo+'/4 · '+(p.echo?'听潮已接通':'西翼耦合仪待接通'),
+    '水位 '+p.counts.tide+'/4 · '+(p.tide?'第二道刻线露出':'东翼虹吸待校准'),
+    '压力 '+p.counts.pressure+'/4 · '+(p.pressure?'东、西分压同步':'穹顶后的东西分压台待同步'),
+  ], clue: game.intel?.s?.hint??'G / 线索分三层提示。水线、标牌、定向滴答比罗盘先给反馈。'};
+}
+function tuneTerminal(t){
+  if(t.on)return false;
+  if(t.id==='core'&&!canBoot(game.archive)){
+    const q=progress(game.archive);
+    ui.toast('总控未齐：碎片 '+game.archive.found.size+'/12 · '+[q.echo?'回声 ✓':'缺回声',q.tide?'水位 ✓':'缺水位',q.pressure?'压力 ✓':'缺分压'].join(' / '),'warn');
+    return false;
+  }
+  world.setTerminal(t,true);game.archive.flags.add(t.id);
+  const pos=new THREE.Vector3(t.x,t.y,t.z);
+  spawnPulseRing(pos,6.5,t.color,.86);
+  audio.sample('relay',.72);
+  if(t.id==='survey')ui.toast('中庭测绘完成 · 西找听潮，东找虹吸，北接东西分压。','good');
+  else if(t.id==='echo-link'){ui.toast('听潮接通 · 隐近的碎片会发出可辨方向的滴答。','good');player.echo=Math.min(player.echoMax,player.echo+1);}
+  else if(t.id==='siphon'){ui.toast('虹吸水位降低 · 到井底找第二道刻线。','good');weapons.addAmmoAll(12);}
+  else if(t.id==='core')activateExit();
+  else{ui.toast(t.label+'已接通 · 留意总腔池核光色。','good');player.heal(15);}
+  return true;
+}
+function tuneCombat(p){
+  const e=game.boss,w=e?.phaseState;if(!w)return false;
+  const ok=tuneWarden(w,p.i);
+  if(ok){p.active=true;audio.sample('relay',.68);ui.toast(w.phase===1?'分压柱已校准 · 开口暴露':'压力反馈 · 延长核心破绽','good');}
+  return ok;
+}
 function updateTidal(dt){
   game.air=airStep(game.air,player.submerged,dt);
   if(game.air===0){game.airTick+=dt;if(game.airTick>1){game.airTick=0;hurtFrom(8,null);}}
@@ -1693,16 +1746,97 @@ function updateTidal(dt){
   airHud.hidden=!player.submerged&&game.air>=.98;
   airFill.style.transform='scaleX('+game.air+')';
   airHud.classList.toggle('lowair',game.air<.24);
-  relayHud.textContent='潮汐站 '+world.relays.filter(r=>r.on).length+'/2';
-  const r=world.relays.find(r=>!r.on&&Math.hypot(r.x-player.pos.x,r.z-player.pos.z)<2.85&&Math.abs(r.y-player.pos.y)<1.65);
+  const p=progress(game.archive);
+  const supports=world.relays.filter(r=>r.on).length;
+  const name=sectorFor(player.pos.x,player.pos.z);
+  if(name)game.visitedSectors.add(name.id);
+  const line=(name?.name??'')+' · 三路 '+(+p.echo + +p.tide + +p.pressure)+'/3 · 潮汐站 '+supports+'/2';
+  if(relayHud.textContent!==line)relayHud.textContent=line;
+  if(game.intel&&game.time>game.intel.until){game.intel=null;clueHud.hidden=true;}
+  const near=(a,r=2.8)=>rangeTo(a,player.pos)<r&&Math.abs(a.y-player.pos.y)<1.75;
+  const w=game.boss?.phaseState;
+  const pylon=w?.phase===1?world.pylons.find(a=>!w.pylons.has(a.i)&&near(a,3)):w?.phase===2?world.pylons.find(a=>near(a,3)):null;
+  const term=world.terminals.find(t=>!t.on&&near(t));
+  const relay=world.relays.find(t=>!t.on&&near(t));
+  const r=pylon??term??relay;
   const button=document.getElementById('touchInteract');
   if(IS_TOUCH)button.hidden=!r;
   if(game.relayTarget!==r){game.relayTarget=r;game.relayMeter=0;}
-  game.relayMeter=relayProgress(game.relayMeter,!!r&&(keys.has('KeyE')||touch.interact),dt);
-  if(r && game.relayMeter>=1){tuneRelay(r);return '';}
+  game.relayMeter=relayProgress(game.relayMeter,!!r&&actionHold(),dt*(pylon?1+supports*.38:1));
+  if(r && game.relayMeter>=1){
+    if(pylon)tuneCombat(pylon);else if(term)tuneTerminal(term);else tuneRelay(relay);
+    game.relayMeter=0;return '';
+  }
   if(game.air<.24)return IS_TOUCH?'氧气不足 · 按住上浮':'氧气不足 · 按住空格上浮';
-  if(r)return r.name+' · '+(IS_TOUCH?'按住校准':'长按 E 校准')+(game.relayMeter>0?' '+Math.floor(game.relayMeter*100)+'%':' / 回声脉冲瞬间校准');
+  if(r){
+    const label=pylon?'分压柱 '+(pylon.i+1):r.label??r.name;
+    return label+' · '+(IS_TOUCH?'按住校准':'长按 E')+(game.relayMeter>0?' '+Math.floor(game.relayMeter*100)+'%':term?' · '+term.verb:'');
+  }
+  if(w)return phaseOf(w).title+' · '+wardenDirective(w);
   return '';
+}
+function updateWardenFight(dt){
+  const e=game.boss,w=e?.phaseState;if(!w||w.done||player.dead||rangeTo(player.pos,ARENA.center)>23)return;
+  const supports=world.relays.filter(r=>r.on).length;
+  const safe=Math.min(4.85,3.10+supports*.80);
+  const island=world.pylons[w.target??0];
+  const escape=!!island&&rangeTo(player.pos,island)<safe;
+  const events=stepWarden(w,dt,{z:player.pos.z,x:player.pos.x,bossX:e.pos.x,bossZ:e.pos.z,evaded:escape});
+  e.slamWind=w.charge;
+  for(const event of events){
+    const {phase,origin,angle,target}=event;
+    const y=heightAt(origin.x,origin.z);
+    const pos=new THREE.Vector3(origin.x,y,origin.z);
+    const dirX=Math.cos(angle),dirZ=Math.sin(angle);
+    if(event.event==='wind'){
+      if(phase===0){audio.growl('brute');spawnPulseRing(pos,8.8,0xff694d,phaseOf(w).wind);}
+      else if(phase===1){
+        audio.sample('warden',.42,{rate:1.19});warningStrip(pos,angle);ui.toast('分压扫线 · 看蓝色预告或引向分压柱','warn');
+      }else{
+        audio.sample('dive',.57,{rate:.78});
+        const p=world.pylons[target];p.active=true;
+        spawnPulseRing(new THREE.Vector3(p.x,p.y,p.z),safe,0x9ff5f2,phaseOf(w).wind);
+        ui.toast('逆涌预警 · 进入亮柱旁的水压岛','warn');
+      }
+      continue;
+    }
+    if(phase===0){
+      spawnPulseRing(pos,8.8,0xffad61,1.05);
+      const at=player.pos, distance=rangeTo(at,pos),feet=at.y-heightAt(at.x,at.z);
+      if(distance<8.8&&feet<.90&&Math.abs(at.y-pos.y)<3&&enemies.visible(e.pos,at))hurtFrom(23,pos);
+      audio.bossSlam();
+    }else if(phase===1){
+      const line=p=>{const x=p.x-origin.x,z=p.z-origin.z;return x*dirX+z*dirZ>0&&x*dirX+z*dirZ<23&&Math.abs(x*dirZ-z*dirX)<1.65;};
+      if(line(player.pos)&&enemies.visible(e.pos,player.pos))hurtFrom(19,pos);
+      for(const p of world.pylons)if(line(p)&&tuneWarden(w,p.i,{automatic:true})){p.active=true;audio.sample('relay',.63);ui.toast('蓝线击中分压柱 · 自动校准','good');}
+      warningStrip(pos,angle,true);
+      audio.sample('pulse',.60);
+    }else{
+      for(const p of world.pylons)p.active=false;
+      const ahead=world.pylons[(w.cycles+1)%3];
+      if(ahead){ahead.active=true;spawnPulseRing(new THREE.Vector3(ahead.x,ahead.y,ahead.z),safe*.82,0x66c4cf,2.3);}
+      const p=world.pylons[target];
+      if(!escape){hurtFrom(22,pos);shake+=.37;}
+      else{audio.sample('relay',.42);ui.toast('已避开逆涌 '+Math.min(2,w.stable)+'/2','good');}
+      spawnPulseRing(new THREE.Vector3(ARENA.center.x,heightAt(ARENA.center.x,ARENA.center.z),ARENA.center.z),19,0xa589fe,1.05);
+      if(p)spawnPulseRing(new THREE.Vector3(p.x,p.y,p.z),safe,0x84ebee,.82);
+    }
+  }
+}
+function warningStrip(origin,angle,live=false){
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(22,3.15),new THREE.MeshBasicMaterial({color:live?0xadebff:0x52afff,transparent:true,opacity:.22,side:THREE.DoubleSide,depthWrite:false,blending:THREE.AdditiveBlending}));
+  m.rotation.set(-Math.PI/2,0,-angle);m.position.set(origin.x+Math.cos(angle)*11,origin.y+.065,origin.z+Math.sin(angle)*11);
+  scene.add(m);setTimeout(()=>releaseGroup(m),live?350:1300);
+}
+function seekBySound(dt){
+  game.peal=(game.peal??0)-dt;if(game.peal>0)return;
+  const s=game.shards.find(x=>!x.collected&&canTake(game.archive,x.entry.site)&&rangeTo(x.group.position,player.pos)<(game.archive.flags.has('echo-link')?12:7));
+  if(!s)return;
+  const v=s.group.position;
+  const angle=Math.atan2(v.x-player.pos.x,player.pos.z-v.z)+look.yaw;
+  const pan=Math.sin(angle);
+  audio.sample('shard',.14,{rate:1.22,pan:clamp(pan,-.9,.9)});
+  game.peal=2.55;
 }
 function simStep(dt) {
   game.time += dt;
@@ -1717,11 +1851,16 @@ function simStep(dt) {
   updateTouchButtons();
   weapons.update(dt, input, enemies);
   enemies.update(dt, player);
+  updateWardenFight(dt);
+  seekBySound(dt);
+  if((game.coreHum??0)<=game.time&&rangeTo(player.pos,ARENA.center)<35){
+    audio.sample('warden',.10+world.coreLevel*.06,{rate:.62});game.coreHum=game.time+8.2-world.coreLevel*2;
+  }
   water.update(dt);
   fx.update(dt, game.time);
   updatePickups(dt);
   updateShards(dt);
-  updateSpawns(dt);
+  if(!game.debugQuiet)updateSpawns(dt);
   updateQuest(dt);
   updatePulseRings(dt);
   checkExit();
@@ -1738,21 +1877,19 @@ function simStep(dt) {
   bgm.setIntensity(game.musicMood);
   bgm.setUnderwater(player.submerged);
   const v=world.waterAt(player.pos.x,player.pos.z);
-  audio.setZone(player.pos.x<-17?'prism':player.pos.x>17?'undertow':player.pos.z<-33?'vault':'atrium',!!v);
+  audio.setZone(player.pos.z<-76?'vault':player.pos.x<-17?'prism':player.pos.x>17?'undertow':'atrium',!!v);
 
   // 罗盘目标
   const targets = [];
   if (bossAlive) targets.push({ pos: game.boss.pos, color: '#ff6a55', kind: 'boss' });
   if (game.exitActive) {
     targets.push({ pos: game.exitPos, color: game.exitUnlocked ? '#ffcf7a' : '#ff6a55', kind: 'exit' });
-  } else {
-    let best = null, bd = Infinity;
-    for (const s of game.shards) {
-      if (s.collected) continue;
-      const d = s.group.position.distanceToSquared(player.pos);
-      if (d < bd) { bd = d; best = s; }
-    }
-    if (best) targets.push({ pos: best.group.position, color: '#7ce7ff', kind: 'shard' });
+  } else if (game.intel?.rank===3&&game.intel.s){
+    const s=game.shards.find(x=>x.entry.site.id===game.intel.s.id&&!x.collected&&canTake(game.archive,x.entry.site));
+    if(s&&rangeTo(s.group.position,player.pos)<20)targets.push({pos:s.group.position,color:'#7ce7ff',kind:'shard'});
+  } else if(canBoot(game.archive)){
+    const t=world.terminals.find(x=>x.id==='core');
+    targets.push({pos:new THREE.Vector3(t.x,t.y,t.z),color:'#cab5ff',kind:'exit'});
   }
   game.compassTargets = targets.map(t => {
     const dx = t.pos.x - player.pos.x, dz = t.pos.z - player.pos.z;
@@ -1777,7 +1914,7 @@ function simStep(dt) {
     const label = nearPickup.kind === 'health' ? '生命包' : nearPickup.kind === 'ammo' ? '弹药' : GUNS[nearPickup.kind].name;
     prompt = '靠近拾取 · ' + label;
   }
-  if (game.exitActive && game.exitPos && game.exitPos.distanceTo(player.pos) < 8) {
+  if (game.exitActive && game.exitUnlocked && game.exitPos && game.exitPos.distanceTo(player.pos) < 8) {
     prompt = game.exitUnlocked ? '进入信标 · 逃离池核' : '击败守潮者 · 信标被封锁';
   }
   ui.setPrompt(prompt);
@@ -1858,7 +1995,7 @@ function animate(single=false) {
   if (game.state === 'playing') {
     let remainder=dt;
     while(remainder>0.000001 && game.state==='playing'){const q=Math.min(remainder,1/60);simStep(q);remainder-=q;}
-    world.update(player.pos.x, player.pos.z);
+    world.update(player.pos.x, player.pos.z,dt);
     updateCamera(dt);
     lighting.update(dt, camera.position, player.submerged, camera);
     updateEnvironment(dt);
@@ -1876,7 +2013,7 @@ function animate(single=false) {
     } else {
       updateCamera(rawDt);
     }
-    world.update(camera.position.x, camera.position.z);
+    world.update(camera.position.x, camera.position.z,rawDt);
     const cosmetic = game.state === 'title' || game.state === 'boot' ? rawDt : 0;
     lighting.update(cosmetic, camera.position, false, camera);
     water.update(cosmetic);
@@ -1922,7 +2059,7 @@ function boot() {
 
   // 淡出加载
   let pct = 0;
-  const steps = ['读取潮汐档案……', '描绘水线……', '点亮穹顶……', '接入两座潮汐站……', '校准回声……'];
+  const steps = ['读取池核档案……', '描绘水线……', '点亮十区门廊……', '接入三路管线……', '校准回声……'];
   const timer = setInterval(() => {
     pct += 0.2;
     ui.setLoading(Math.min(1, pct), steps[Math.min(steps.length - 1, Math.floor(pct * steps.length))]);
@@ -1946,6 +2083,10 @@ if(QP.get('debug')==='1')window.__pc = {
   game, world: () => world, player, weapons, enemies, ui, audio, settings, camera, bgm, scene, renderer,
   water: () => water, fx, lighting: () => lighting,
   look, touch,
+  campaign:()=>game.archive,
+  quiet:v=>{game.debugQuiet=!!v;},
+  hint:()=>showArchiveClue(),
+  warden:()=>game.boss?.phaseState??game.wardenResult,
   render:()=>animate(true),
   rawDraw:()=>{renderer.info.reset();renderer.render(scene,camera);return {calls:renderer.info.render.calls,tris:renderer.info.render.triangles};},
   tune: (i)=>tuneRelay(world.relays[i]),
@@ -1956,7 +2097,14 @@ if(QP.get('debug')==='1')window.__pc = {
   quest: () => game.quest,
   setState: (s) => { game.state = s; ui.showScreen(s === 'playing' ? 'none' : s); },
   startGame: () => { startRun(false); game.state = 'playing'; ui.showScreen('none'); },
-  step: (dt) => { if (game.state === 'playing') {for(let t=0;t<Math.min(dt,.2);t+=1/60)simStep(Math.min(1/60,dt-t)); world.update(player.pos.x, player.pos.z); lighting.update(dt, camera.position, player.submerged, camera); updateCamera(dt); updateEnvironment(dt); ui.updateHUD(game, dt); } },
+  fastStep:(dt)=>{
+    if(game.state!=='playing')return;
+    const seconds=Math.max(0,Math.min(.20,dt));
+    updateCamera(0);
+    for(let t=0;t<seconds&&game.state==='playing';t+=1/60)simStep(Math.min(1/60,seconds-t));
+    world.update(player.pos.x,player.pos.z,seconds);updateCamera(seconds);
+  },
+  step: (dt) => { if (game.state === 'playing') {for(let t=0;t<Math.min(dt,.2);t+=1/60)simStep(Math.min(1/60,dt-t)); world.update(player.pos.x, player.pos.z,dt); lighting.update(dt, camera.position, player.submerged, camera); updateCamera(dt); updateEnvironment(dt); ui.updateHUD(game, dt); } },
   teleport: (x, y, z) => { player.pos.set(x, y, z); player.vel.set(0, 0, 0); },
   setInput: (o) => { Object.assign(debugInput, o); debugInput.enabled = true; },
   clearInput: () => { debugInput.enabled = false; debugInput.fwd = debugInput.strafe = 0; debugInput.sprint = debugInput.up = debugInput.down = debugInput.fire = debugInput.aim = false; },
@@ -1975,8 +2123,9 @@ if(QP.get('debug')==='1')window.__pc = {
       if (s.collected) continue;
       s.collected = true; game.collected.add(s.entry.index); scene.remove(s.group);
     }
-    activateExit();
+    for(const s of game.shards)game.archive.found.add(s.entry.site.id);
   },
+  forceCampaign:()=>{for(const s of game.shards){s.collected=true;game.collected.add(s.entry.index);game.archive.found.add(s.entry.site.id);}for(const t of world.terminals)tuneTerminal(t);},
   getState: () => game.state,
   getExit: () => game.exitPos,
   stats: () => ({ calls: renderer.info.render.calls, cells: world.cells.size, chunks: world.chunks.size, enemies: enemies.countAlive(), fps: game.fps, state: game.state, music: bgm._probe() }),

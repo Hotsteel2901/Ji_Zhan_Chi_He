@@ -1,22 +1,25 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CollisionWorld, OrientedCollider } from '../collision.mjs';
-import { OUTLINE, BASINS, BOARDS, RELAYS, SHARDS, EXIT, CRATES, BOSS, SEA,
+import { OUTLINE, BASINS, BOARDS, RELAYS, EXIT, CRATES, BOSS, SEA, MINX,MINZ,MAXX,MAXZ,bedBounds,
   insideBoundary,heightAt,terrainTriangles,shoreTriangles,basinDist } from './layout.mjs';
+import { INTERACT, ARENA, chooseSites } from './campaign.mjs';
 import { NavGrid } from './nav.mjs';
 import { materials } from './build.mjs';
+import { addOuterArchitecture, addCore, addTerminals, addShortcuts, updateCore } from './archive-build.mjs';
 
 const TAU=2*Math.PI;
 export class World {
   constructor(scene,seed){
     this.scene=scene;this.seed=seed;this.collision=new CollisionWorld();
-    this.collision.terrain=(x,z)=>({y:heightAt(x,z),tag:heightAt(x,z)<SEA?'pool':'tile'});
+    this.collision.terrain=(x,z)=>({y:heightAt(x,z),tag:this.waterAt(x,z)?'pool':'tile'});
     this.collision.terrainRay=(o,d,len)=>this.terrainRay(o,d,len);
     this.cells=new Map();this.chunks=new Map();this.visits=new Set();this.stairRamps=[];
-    this.emitters=[];this.lamps=[];this.stats={cells:4,builds:1};
+    this.emitters=[];this.lamps=[];this.stats={cells:10,builds:1};
     this.waterVolumes=BASINS.map(b=>({...b,minX:b.x-14,maxX:b.x+14,minZ:b.z-12,maxZ:b.z+12,surface:SEA,floor:-b.depth}));
+    this.sites=chooseSites(seed);this.terminals=INTERACT.map(t=>({...t,y:heightAt(t.x,t.z),on:false}));
     this.relays=RELAYS.map(r=>({...r,y:heightAt(r.x,r.z),on:false}));
-    this.buckets=new Map();this.mats={};
+    this.buckets=new Map();this.mats={};this.terrainSections=[];this.waterSections=[];this.coreLevel=0;
     this.bossSpot={...BOSS,y:heightAt(BOSS.x,BOSS.z)};
     this.lastDry={x:0,y:0,z:2};
   }
@@ -83,11 +86,11 @@ export class World {
     this.add(key,g);
   }
   terrainMeshes(){
-    const geo=(tris,water)=>{
+    const geo=(tris,water,sea=SEA)=>{
       const p=[],color=[],uv=[],depth=[];
       for(const tri of tris){
         for(const [x,y,z] of tri){
-          p.push(x,water?SEA:y,z);uv.push(x*.33,z*.33);depth.push(SEA-y);
+          p.push(x,water?sea:y,z);uv.push(x*.25,z*.25);depth.push(sea-y);
           const warm=(Math.sin(x*.115)+1)*.5;
           const c=new THREE.Color(y<SEA?0x3a8691:0x9aaaa5);
           c.lerp(new THREE.Color(y<SEA?0x1e4b6c:0x6d879d),warm*.42);
@@ -106,8 +109,22 @@ export class World {
     const tile=materials().tile.clone();
     tile.color.setHex(0xffffff);tile.vertexColors=true;tile.roughness=.64;
     this.mats.floor=tile;
-    this.add('floor',geo(terrainTriangles(),false));
-    this.add('water',geo(shoreTriangles(),true));
+    const size=22;
+    for(let z=MINZ;z<MAXZ;z+=size)for(let x=MINX;x<MAXX;x+=size){
+      const near=(xx,zz)=>insideBoundary(xx,zz)||insideBoundary(xx-1.65,zz)||insideBoundary(xx+1.65,zz)||insideBoundary(xx,zz-1.65)||insideBoundary(xx,zz+1.65);
+      const cells=[...terrainTriangles([x,z,Math.min(x+size,MAXX),Math.min(z+size,MAXZ)])].filter(t=>near((t[0][0]+t[1][0]+t[2][0])/3,(t[0][2]+t[1][2]+t[2][2])/3));
+      if(cells.length) this.terrainSections.push(new THREE.Mesh(geo(cells,false),this.mats.floor));
+    }
+    for(const v of this.waterVolumes){
+      const limit=bedBounds(v),pick=t=>basinDist(v,(t[0][0]+t[1][0]+t[2][0])/3,(t[0][2]+t[1][2]+t[2][2])/3)<1.15;
+      const mk=sea=>{
+        const m=new THREE.Mesh(geo(shoreTriangles(limit,sea,pick),true,sea),this.mats.water);
+        m.layers.set(2);m.renderOrder=3;this.waterSections.push(m);return m;
+      };
+      v.high=mk(v.surface);
+      if(v.kind==='siphon'){v.low=mk(-2.70);v.low.visible=false;}
+      else if(v.kind==='arena'){v.low=mk(-1.08);v.high.visible=false;v.surface=-1.08;v.calm=true;}
+    }
   }
   prewarmSpawn(){
     if(this.graph)return;
@@ -170,7 +187,20 @@ export class World {
       this.lamp(x,y+2.9,z,0xffc09a,10);
     }
     for (const b of BASINS) this.lamp(b.x,1.5,b.z,0x9fcfeb,16);
-    const graph=new THREE.Group();graph.name='Tidal Archive';this.graph=graph;
+    const graph=new THREE.Group();graph.name='Living Archive';this.graph=graph;
+    this.flush(graph);
+    for(const m of [...this.terrainSections,...this.waterSections])graph.add(m);
+    addOuterArchitecture(this,graph);
+    addCore(this,graph);
+    for(const [num,cn,en,x,z,color] of BOARDS)this.board(num,cn,en,x,z,color);
+    for(const relay of this.relays)this.makeRelay(relay);
+    addTerminals(this,graph);
+    addShortcuts(this,graph);
+    this.scene.add(graph);
+    this.nav=new NavGrid(this);
+    this.chunks.set('archive',{group:graph});
+  }
+  flush(graph) {
     for(const [key,list] of this.buckets){
       const normalized=list.map(g=>g.index && key!=='floor' && key!=='water'?g.toNonIndexed():g);
       const merged=normalized.length===1?normalized[0]:mergeGeometries(normalized);
@@ -182,11 +212,6 @@ export class World {
       graph.add(mesh);
     }
     this.buckets.clear();
-    for(const [num,cn,en,x,z,color] of BOARDS)this.board(num,cn,en,x,z,color);
-    for(const relay of this.relays)this.makeRelay(relay);
-    this.scene.add(graph);
-    this.nav=new NavGrid(this);
-    this.chunks.set('archive',{group:graph});
   }
   prewarm(){this.prewarmSpawn();}
   unloadChunk(){
@@ -226,15 +251,15 @@ export class World {
     this.collision.addBox(r.x,r.y+.34,r.z,.43,.34,.43,'relay');
   }
   setRelay(r,v){r.on=v;const b=this.waterVolumes.find(b=>r.id==='west'?b.kind==='prism':b.kind==='undertow');if(b)b.calm=v;r.crystal.material.emissiveIntensity=v?2.1:.24;}
-  update(x,z){
+  update(x,z,dt=1/60){
+    updateCore(this,dt);
     this.visits.add(this.cellKey(Math.round(x/9),Math.round(z/9)));
     for(const r of this.relays){r.crystal.rotation.y+=.018;r.crystal.position.y=.74+Math.sin(r.crystal.rotation.y*2)*.095;}
   }
   cellKey(x,z){return x+','+z;}
   waterAt(x,z){
-    if(heightAt(x,z)>=SEA)return null;
-    let best=null,d=1.25;
-    for(const b of this.waterVolumes){const k=basinDist(b,x,z);if(k<d){d=k;best=b;}}
+    const floor=heightAt(x,z);let best=null,d=1.22;
+    for(const b of this.waterVolumes){if(floor>=b.surface||Math.abs(x-b.x)>b.w+3||Math.abs(z-b.z)>b.w+3)continue;const k=basinDist(b,x,z);if(k<d){d=k;best=b;}}
     return best;
   }
   liquidAt(x,z){return this.waterAt(x,z);}
@@ -263,9 +288,31 @@ export class World {
   }
   at(x,z,tag='tile'){return {x,z,y:heightAt(x,z),tag};}
   shardPlan(count,seed){
-    const v=SHARDS.map(([x,z])=>this.at(x,z));
-    // Objective sites fixed so map literacy carries across runs. Shuffle quest pickup order only.
-    return v.slice(0,count).map((spot,index)=>({index,spot,cx:Math.round(spot.x/9),cz:Math.round(spot.z/9)}));
+    return this.sites.slice(0,count).map((s,index)=>({index,spot:this.at(s.x,s.z),site:s,cx:Math.round(s.x/9),cz:Math.round(s.z/9)}));
+  }
+  setArenaFlood(on){
+    for(const v of this.waterVolumes.filter(v=>v.kind==='arena')){
+      v.surface=on?SEA:-1.08;v.high.visible=on;v.low.visible=!on;v.calm=!on;
+    }
+  }
+  setSiphon(on){
+    const v=this.waterVolumes.find(v=>v.kind==='siphon');
+    v.surface=on?-2.70:SEA;v.calm=on;
+    if(v.high)v.high.visible=!on;
+    if(v.low)v.low.visible=on;
+  }
+  setGate(g,on){
+    if(g.open===on)return;g.open=on;g.mesh.visible=!on;
+    if(on)this.collision.removeWhere(c=>c===g.col);
+    else {g.col.removed=false;this.collision.addCollider(g.col);}
+    this.nav?.layers.clear();
+  }
+  setTerminal(t,on){
+    t.on=on;
+    if(t.pilot)t.pilot.material.emissiveIntensity=on?2.2:.21;
+    if(t.id==='siphon')this.setSiphon(on);
+    for(const g of this.gates??[])if(g.link===t.id)this.setGate(g,on);
+    this.coreLevel=(this.terminals.filter(x=>x.on&&x.id!=='survey').length)/5;
   }
   exitPlan(){return {cx:0,cz:-2,spot:this.at(EXIT.x,EXIT.z,'roof')};}
   cratePlan(){return CRATES.map(c=>({spot:this.at(c.x,c.z)}));}

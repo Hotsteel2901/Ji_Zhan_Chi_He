@@ -6,6 +6,8 @@ import { buildEnemyModel } from './enemy-model.mjs';
 import { insideBoundary,heightAt } from './world/layout.mjs';
 import { ENEMY_TYPES, Y1 } from './config.mjs';
 import { clamp, damp, lerp } from './util.mjs';
+import { ARENA } from './world/campaign.mjs';
+import { newWarden,resolveWardenDamage } from './warden.mjs';
 import { raySphere,clipVelocity } from './collision.mjs';
 
 const _v1 = new THREE.Vector3();
@@ -63,6 +65,7 @@ export class EnemyManager {
       stuckT: 0, teleportCd: 4,
       boss: !!def.boss, slamCd: 4.2, summonCd: 9, volleyCd: 5.5, slamWind: 0, enraged: false,
     };
+    if(def.boss)e.phaseState=newWarden(e.maxHp);
     this.enemies.push(e);
     if (o.emerge) {
       e.pos.y = (this.water.surfaceAt(x, z) ?? y) - 1.4;
@@ -98,12 +101,20 @@ export class EnemyManager {
 
   damage(e, amount, part, point, dir) {
     if (e.dying || e.emerged > 0.6) return;
-    e.hp -= amount;
+    let result=null;
+    if(e.phaseState){
+      result=resolveWardenDamage(e.phaseState,amount,{pulse:part==='pulse'});
+      e.hp=e.phaseState.hp;
+      if(result.transition!==undefined){
+        this.onWardenPhase?.(e,result.transition);e.enraged=result.transition===2;
+      }
+      amount=result.applied;
+    }else e.hp -= amount;
     e.hitFlash = 0.14;
     e.spottedT = 3;
     const stagger = amount * (e.def.stagger ?? 0.5);
-    e.vel.x += dir.x * stagger * 0.5;
-    e.vel.z += dir.z * stagger * 0.5;
+    e.vel.x += dir.x * stagger * (e.phaseState?.025:.5);
+    e.vel.z += dir.z * stagger * (e.phaseState?.025:.5);
     this.fx.burst(point || e.pos, e.def.eye, 5, 2, 0.35, 0.05, { grav: 8 });
     this.audio.enemyHit();
     if (e.hp <= 0) {
@@ -113,6 +124,7 @@ export class EnemyManager {
       this.fx.burst(e.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), e.def.eye, 18, 3.4, 0.8, 0.07, { grav: 4, up: 0.8 });
       this.onDeath && this.onDeath(e);
     }
+    return amount;
   }
 
   removeEnemy(e){
@@ -270,7 +282,12 @@ export class EnemyManager {
       }
       e.attackCd-=dt;e.spitCd-=dt;
       if(e.attackAnim>0)e.attackAnim-=dt;
-      if(e.def.boss)this.updateBossAbilities(e,dt,player,distXZ,dy);
+      if(e.phaseState){
+        const dHome=Math.hypot(e.pos.x-ARENA.center.x,e.pos.z-ARENA.center.z);
+        const dPlayer=Math.hypot(player.pos.x-ARENA.center.x,player.pos.z-ARENA.center.z);
+        if(dHome>12||dPlayer>19){mv.set(ARENA.center.x-e.pos.x,0,ARENA.center.z-e.pos.z).normalize();spd=dHome>1?2.2:0;}
+        else spd*=e.phaseState.charge>0?.17:e.phaseState.phase===0?.68:1;
+      }else if(e.def.boss)this.updateBossAbilities(e,dt,player,distXZ,dy);
 
       // 分离
       for (const o of this.enemies) {

@@ -38,6 +38,7 @@
   <div id="touchLook" class="touch-look"></div>
 
   <div class="touch-top">
+    <button id="touchClue" class="touch-icon" type="button" aria-label="分层线索">?</button>
     <button id="touchJournal" class="touch-icon" type="button" aria-label="回声日志">▤</button>
     <button id="touchFullscreen" class="touch-icon" type="button" aria-label="全屏">⛶</button>
     <button id="touchPause" class="touch-icon" type="button" aria-label="暂停">Ⅱ</button>
@@ -137,6 +138,7 @@
       <div class="echo-label"><b>F</b> 回声脉冲</div>
     </div>
     <div id="moveState" class="move-state"></div>
+    <div id="campaignClue" class="campaign-clue" role="status" hidden></div>
     <div id="airHud" class="air-hud" hidden>氧气 <span><i id="airFill"></i></span></div>
     <div id="prompt" class="prompt"></div>
   </div>
@@ -174,7 +176,7 @@
     <div class="title-left">
       <div class="title-en">A LIMINAL SPACE · POOLCORE</div>
       <h1 class="title-zh">激 战 池 核</h1>
-      <div class="title-sub">POOLCORE <em>v5</em> · 潮汐档案<br><span style="font-size:11px;letter-spacing:.26em;opacity:.75">潮汐双站 · 曲面池核 · 自适应原声 · M 静音</span><span class="title-mobile">手机：左摇杆移动 · 拖动转向 · 右侧按钮战斗</span></div>
+      <div class="title-sub">POOLCORE <em>v6</em> · 池核回响<br><span style="font-size:11px;letter-spacing:.26em;opacity:.75">十区探索 · 水位 / 压力 / 回声 · 三相守潮 · M 静音</span><span class="title-mobile">手机：左摇杆移动 · 拖动转向 · 右侧按钮战斗</span></div>
       <div class="title-seed">
         <label>世界种子</label>
         <input id="seedInput" type="text" maxlength="24" placeholder="随机" spellcheck="false" />
@@ -196,7 +198,7 @@
     <div class="title-right">
       <div class="hint-card">
         <div class="hint-title">目标</div>
-        <p>收集 <b>12 枚四类回声碎片</b>，点亮穹顶信标；<b>守潮者</b>会封锁出口，击败它才能离开。</p>
+        <p>找回 <b>12 枚碎片</b>，接通回声、虹吸与分压。池核总控启动后，应对<b>三相守潮者</b>，进入内腔排潮。</p>
         <div class="hint-title">回声</div>
         <p>潮汐强化生命、余烬强化伤害、漂流强化机动、虚空强化射速与 <b>F 回声脉冲</b>。同类三枚触发共鸣。</p>
         <div class="hint-title">生存</div>
@@ -337,7 +339,7 @@
       </div>
       <div class="help-col">
         <h3>探索</h3>
-        <p>收集 <b>12 枚四类碎片</b> → 信标共鸣 → 击败<b>守潮者</b> → 抵达穹顶逃离</p>
+        <p>听声找藏点、操控三路管线 → 池核总控 → 三相守潮者 → 进入池核心室。<b>G / 线索</b>只在主动请求时给提示。</p>
         <p>同类三枚触发<b>共鸣</b>；罗盘与信标会指向最近的目标</p>
         <h3>生存</h3>
         <p>溺影会游泳、爬出水面、从拐角伏击。击杀掉落血包与弹药</p>

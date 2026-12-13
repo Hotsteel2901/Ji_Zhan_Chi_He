@@ -1,6 +1,7 @@
 // ============================================================
 //  UI：菜单流转 / HUD / 设置 / 小地图 / 罗盘 / 伤害反馈
 // ============================================================
+import { phaseOf,wardenDirective } from './warden.mjs';
 import { OUTLINE, BASINS, BOARDS } from './world/layout.mjs';
 import { projectToScreen, clamp } from './util.mjs';
 import { GUN_ORDER, SHARD_COUNT, CELL, SHARD_TYPES, SHARD_ORDER } from './config.mjs';
@@ -388,9 +389,11 @@ export class UI {
     const show = !!(boss && !boss.dying && player && boss.pos.distanceTo(player.pos) < 52);
     el.classList.toggle('show', show);
     if (!show || !boss) return;
-    const pct = clamp(boss.hp / boss.maxHp, 0, 1);
+    const w=boss.phaseState;
+    const pct = clamp(w?w.remaining/(w.total*phaseOf(w).budget):boss.hp/boss.maxHp, 0, 1);
+    if(w){el.dataset.phase=w.phase+1;el.title=wardenDirective(w);}
     this.el.bossFill.style.width = (pct * 100).toFixed(1) + '%';
-    this.el.bossPct.textContent = Math.ceil(pct * 100) + '%';
+    this.el.bossPct.textContent = (w?(w.phase+1)+'/3 · ':'')+Math.ceil(pct*100)+'%';
   }
 
   renderJournal(d) {
@@ -436,6 +439,7 @@ export class UI {
 
     this.el.journalBody.innerHTML =
       '<div class="journal-col">' +
+        (d.campaign?'<div class="journal-sec"><h3>池核管线 <span>'+d.campaign.sector+'</span></h3><div class="j-desc">'+d.campaign.cards.join('<br>')+'</div><p class="j-desc">'+d.campaign.clue+'</p></div>':'')+
         '<div class="journal-sec"><h3>主线目标 <span>OBJECTIVE</span></h3>' + main + '</div>' +
         '<div class="journal-sec"><h3>支线行动 <span>SIDE OPS</span></h3>' + side + '</div>' +
       '</div>' +
@@ -444,7 +448,7 @@ export class UI {
         '<div class="journal-sec"><h3>当前增益 <span>ECHO BONUS</span></h3>' + bonusHTML + '</div>' +
         '<div class="journal-sec"><h3>本局记录 <span>RUN STATS</span></h3><div class="j-grid">' +
           '<div class="j-stat"><span>击杀</span><b>' + d.stats.kills + '</b></div>' +
-          '<div class="j-stat"><span>探索房间</span><b>' + d.stats.rooms + '</b></div>' +
+          '<div class="j-stat"><span>测绘格</span><b>' + d.stats.rooms + '</b></div>' +
           '<div class="j-stat"><span>用时</span><b>' + d.stats.time + '</b></div>' +
           '<div class="j-stat"><span>守潮者</span><b>' + (d.stats.bossDefeated ? '已沉没' : '未击败') + '</b></div>' +
         '</div></div>' +
@@ -701,19 +705,19 @@ export class UI {
     ctx.clearRect(0, 0, W, H);
     const world = g.world;
     const p = g.player;
-    const factor=3.27,px=p.pos.x,pz=p.pos.z;
+    const factor=2.42,px=p.pos.x,pz=p.pos.z;
     const cx=Math.round(px/9),cz=Math.round(pz/9);
     ctx.save();ctx.translate(W/2,H/2);
     const at=(x,z)=>[(x-px)*factor,(z-pz)*factor];
     function path(points,closed=true){ctx.beginPath();points.forEach(([x,z],i)=>{const [a,b]=at(x,z);i?ctx.lineTo(a,b):ctx.moveTo(a,b);});if(closed)ctx.closePath();}
     path(OUTLINE);ctx.fillStyle='#102b38';ctx.fill();ctx.strokeStyle='#65abb6';ctx.lineWidth=2;ctx.stroke();
-    for(const v of BASINS){
+    for(const v of world.waterVolumes){
       const [a,b]=at(v.x,v.z);
       ctx.fillStyle='rgba(68,185,213,.35)';ctx.strokeStyle='rgba(98,228,246,.58)';ctx.lineWidth=1;
-      ctx.beginPath();ctx.ellipse(a,b,v.w*factor*.97,v.d*factor*.97,v.a,0,Math.PI*2);ctx.fill();ctx.stroke();
+      ctx.beginPath();ctx.ellipse(a,b,v.w*factor*(v.kind==='siphon'&&v.calm?.64:.97),v.d*factor*(v.kind==='siphon'&&v.calm?.64:.97),v.a,0,Math.PI*2);ctx.fill();ctx.stroke();
     }
     for(const c of world.collision.colliders){
-      if(c.tag!=='arc')continue;
+      if(c.tag!=='arc'||Math.abs(c.cx-px)>77||Math.abs(c.cz-pz)>77)continue;
       const {x,z,c:n,s,minX,maxX}=c.obb;
       ctx.strokeStyle='#a1a7ca';ctx.lineWidth=2;
       path([[x+minX*n,z-minX*s],[x+maxX*n,z-maxX*s]],false);ctx.stroke();
@@ -726,9 +730,16 @@ export class UI {
       ctx.strokeStyle='#fff';ctx.fillRect(a-4,b-4,8,8);
       if(r.on)ctx.strokeRect(a-5,b-5,10,10);
     }
-    // 碎片（按类型着色）
+    for(const r of world.terminals){
+      const [a,b]=at(r.x,r.z);ctx.fillStyle=r.on?'#98e6de':'#d0affe';
+      ctx.beginPath();ctx.moveTo(a,b-4);ctx.lineTo(a+4,b);ctx.lineTo(a,b+4);ctx.lineTo(a-4,b);ctx.fill();
+    }
+    if(g.boss?.phaseState)for(const r of world.pylons){
+      const [a,b]=at(r.x,r.z);ctx.fillStyle=r.active?'#a9fff4':'#839fb0';ctx.fillRect(a-3,b-3,6,6);
+    }
+    // Default map does not reveal traces.
     for (const s of g.shards) {
-      if (s.collected) continue;
+      if (s.collected||g.intel?.rank!==3||g.intel?.id!==s.entry.site?.id||Math.hypot(s.entry.spot.x-px,s.entry.spot.z-pz)>=20) continue;
       const sx = (s.entry.spot.x - px) * factor;
       const sz = (s.entry.spot.z - pz) * factor;
       const type = SHARD_TYPES[s.type];

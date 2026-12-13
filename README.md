@@ -1,37 +1,30 @@
-# 激战池核 v5 · 潮汐档案 / POOLCORE: Tidal Archive
+# 激战池核 v6 · 池核回响 / POOLCORE: Living Archive
 
-离线 WebGL 第一人称虚构游戏。此次更新保留回声、四类碎片共鸣、武器补给、守潮者与逃生玩法，将原本的无尽方格房间替换成一张完整、可学习路线的手工地图。
+离线 WebGL 第一人称虚构游戏。保留 v5 的建模、水体、贴墙滑行、移动控制和原声；旧四区现在只是枢纽。西翼听潮/沉镜、东翼虹吸/高差和北侧压力廊/池核总腔把它接成十区。
 
-## 运行
+## 直接玩 / 源码
 
-**在线版**：[GitHub Pages](https://hotsteel2901.github.io/Ji_Zhan_Chi_He/)。Pages 从仓库根目录发布；仓库保留锁定的 Three.js 运行文件，不依赖 CDN。更新依赖时请在运行构建后提交 `vendor/three/` 的对应改动。
+- **GitHub Pages 根目录**：index.html、vendor/、assets/ 同目录，不需要 npm、CDN 或联网加载额外依赖。也保留了无 WebGL/模块失败时的启动提示。发布需另行确认。
+- **Web ZIP**：解压进入包内目录，运行 `python3 -m http.server 8000`，打开 `http://localhost:8000`。不要双击 HTML；浏览器可能拦截 file:// 的模块和音频。安卓/iOS 用具备 WebGL 的浏览器打开静态站；项目不是原生 APK。
+- **源码**：直接用本地 HTTP 也能跑；开发用 `npm ci && npm test`；`npm run build` 生成 release，如需 dist 运行 `npm run build -- dist`。
+- Three.js 0.160.0 的 MIT 文件在 vendor/three/LICENSE。原游戏素材沿用；v5 原声文件及生成脚本保持不变。
 
-**Web 包**：解压进入目录，运行 `python3 -m http.server 8000`，浏览器打开 `http://localhost:8000`。不要双击 HTML：浏览器会禁止 `file://` 导入 ES Modules 或载入音频。Web 包已经包含 Three.js 和全部 Ogg 文件，不需要 CDN/network 请求。需支持 WebGL 和 Web Audio 的浏览器；在设备过热或帧率低时，用设置里的「低」。移动设备打开部署到静态主机的同一包，不需要 APK。
+## 围绕池核探索
 
-**源码**：
+以中庭测绘台为起点。不同方向会遇到不同地貌，路都可往返，接通支路仪表后打开回程闸。初始罗盘、小地图不标碎片。
 
-```sh
-npm ci
-npm test
-npm run build
-cd release
-python3 -m http.server 8000
-```
+- **西翼回声**：看暖色拱和悬钟，接通耦合仪后会从更远处听见碎片的定向滴答。
+- **东翼虹吸**：高处栈庭与低处井场相连。仪表真实降低为较窄、较深的水面，露出原来无法取的残片。入水留意氧气。
+- **北侧压力**：东西两条路线都可走，两个分压台均须接通。远处会先看见发光池核，进总腔时可以看见三路传动的玻璃心室。
+- 找全十二枚，并接通信号/水位/压力后，在北侧总控启动池核。三段守潮者可以完全不做两座可选潮汐站，做了则柱子更易校准、逆涌安全范围更大，不直接减首领 HP。
+- **守潮三相**：看红环，跳过潮波或拉开，抓护甲打开。第二段防蓝色扫线，可长按校准两根柱或让蓝线击中它们。第三段池核逆涌，先看亮柱并换水压岛；度过两次逆涌、把握破绽。之后绕过玻璃心室进入内腔排潮。
 
-需要产物名是 `dist` 时运行 `npm run build -- dist`。项目没有原生 Android 工程或原生安装包。Three.js 0.160.0 的授权文件随 Web 包分发。上游游戏及素材没有单独的授权声明；新加代码、几何与音频均为本次制作，不包含外部采样。不要把上游无授权声明理解为它已获某种许可。
+键鼠：WASD；鼠标；Shift 冲刺；Space 跳/上浮，C 下潜；E 长按操作（近处非总控仪器也可用 F 回声脉冲）；G 线索；R 换弹；Tab 日志；Esc 暂停；M 静音。手机：左摇杆、空白区拖转向、动作键与顶部问号。线索由你主动请求：大区→具体环境线索→靠近后罗盘给方向；不要求用辅助。
 
-## 路线与操作
+## 验证 / 可重现
 
-- 沿青色门廊进入回声中庭。西翼有暖色折光泵站；东翼有蓝色回流环廊；北端紫色升潮穹顶是最后的信标与守潮者场地。岸边环路、湾底切线和斜向上行可互相接续；主地图固定，世界种子洗牌碎片类型及普通敌人出场随机数。
-- **12 枚碎片 → 守潮者 → 穹顶信标**。两座潮汐站是可选支线：近距离长按 **E／校准** 约 1.3 秒，或在范围内释放回声脉冲立即复位。开启后降低对应水流、补给，并让守潮者生命按启用数量变为 87% 或 72%。
-- 深水可以直接横切，但有水流和氧气。长按空格／跳跃按钮上浮，下潜用 C 或手机「下潜」。健康的水线不等于角色换气，必须让头部出水。
-- 键鼠：WASD、鼠标、Shift 冲刺、Space 跳／上浮、R 换弹、F 回声、E 校准、Tab 日志、Esc 暂停、M 音乐静音、[ ] 手动试听。触屏：左摇杆，空白区域拖动转向，右侧动作钮，顶部日志/暂停。浏览器返回优先退出这次触控对局层到暂停。
-- 「复用上次种子」不会恢复生命、弹药或进度；它不是存档。
-- 为遵守浏览器自动播放策略，首次有效手势解锁音频。设置中分别调整主音量、配乐、音效和水下闷音。浏览器切后台暂停并不抢回控制。
-
-## 验证与再制作
-
-- `npm test`：运动精度、接触投影、薄面高速、转角、射线、岸线、目标分布与机制。
-- `node tools/browser-qa.cjs release qa`：需另外提供 Playwright 和 Chromium；可通过 `PLAYWRIGHT`、`CHROMIUM`、`SUITE`、`PORT` 环境变量设置。验收用 `?debug=1&manual=1` 钩子不会在正常游戏页中出现。
-- `node tools/compare-collision.mjs /path/to/baseline`：需要同样的 Three.js 依赖可被基线导入。使用同一输入和几何比较。
-- `python3 tools/render-audio.py --wav /your/pcm-output`：Python、NumPy、SciPy、FFmpeg（带 libvorbis）重建 6 段配乐、19 段游戏音效、2 段环境循环。WAV 为 32 kHz/16-bit 双声道；游戏用对应的 Ogg。菜单到探索跨淡，探索/危险相位同步，守潮曲仅在交战范围附近接入，结算使用一次性尾奏。
+- `npm test` 运行核心、碰撞、地图、水与启动回归。
+- `node tools/browser-qa-v6.cjs . qa-v6`，需提供 Playwright 与 Chromium（支持 PLAYWRIGHT、CHROMIUM 环境变量）。测试脚本的普通移动/拾取使用已知 QA 坐标，不代表真人初见；debug/manual 是单步工具，不影响正常入口。
+- `node tools/map-metrics.mjs qa-v6 /path/to/v5-checkout` 比较基线地图、地面取样、路线，并生成无藏点剧透的地图。
+- `node tools/warden-metrics.mjs` 是极限伤害门槛探针，输出仿真秒，不是玩家用时。
+- `python3 tools/render-audio.py --wav /your/pcm-output` 可重制原声，依赖 NumPy、SciPy 和 FFmpeg / libvorbis。

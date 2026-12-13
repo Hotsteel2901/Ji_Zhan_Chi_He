@@ -256,9 +256,9 @@ export class WeaponSystem {
         const dmg = damage * (underwater ? 0.7 : 1);
         const partMult = enemyHit.part === 'head' ? def.headMult * (1 + this.headBonus) : enemyHit.part === 'leg' ? def.legMult : 1;
         const dealt = dmg * partMult;
-        this.enemies.damage(enemyHit.enemy, dealt, enemyHit.part, point, dir);
+        const confirmed=this.enemies.damage(enemyHit.enemy, dealt, enemyHit.part, point, dir)??dealt;
         const killed = before > 0 && enemyHit.enemy.hp <= 0;
-        this.fx.damageNumber(point, dealt, { head: enemyHit.part === 'head', kill: killed });
+        this.fx.damageNumber(point, confirmed, { head: enemyHit.part === 'head', kill: killed });
         this.fx.burst(point, enemyHit.enemy.def.eye, def.rail ? 14 : 6, def.rail ? 4.2 : 2.4, 0.38, def.rail ? 0.07 : 0.05, { grav: 7 });
         this.tracerTo(point, def);
         this.onHitmark && this.onHitmark(enemyHit.part === 'head', killed);

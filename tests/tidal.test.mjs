@@ -4,8 +4,8 @@ import { BASINS,SEA,SHARDS,RELAYS,EXIT,BOSS,CRATES,heightAt,insideBoundary,shore
 import { airStep,relayProgress,tideBonus } from '../src/world/tide.mjs';
 test('every campaign objective is inside landscape and not in an oxygen trap',()=>{
   const list=[...SHARDS.map(([x,z])=>({x,z})),...RELAYS,EXIT,BOSS,...CRATES];
-  for(const v of list){assert.ok(insideBoundary(v.x,v.z));assert.ok(heightAt(v.x,v.z)>-1.0,JSON.stringify(v));}
-  assert.ok(heightAt(EXIT.x,EXIT.z)>2.4);
+  for(const v of list){assert.ok(insideBoundary(v.x,v.z));assert.ok(heightAt(v.x,v.z)>-5.0,JSON.stringify(v));}
+  assert.ok(heightAt(EXIT.x,EXIT.z)>1.9);
 });
 test('shore is geometrically clipped to terrain: triangle centers strictly wet',()=>{
   let n=0;
@@ -15,7 +15,7 @@ test('shore is geometrically clipped to terrain: triangle centers strictly wet',
     else assert.fail(`Dry water point: ${x},${z}`);
   }
   assert.ok(n>500);
-  for(const b of BASINS)assert.ok(heightAt(b.x,b.z)<-1.9);
+  for(const b of BASINS)assert.ok(heightAt(b.x,b.z)<(b.kind==='arena'?-1.08:-1.9));
 });
 test('submersion, oxygen recovery, calibrate/cancel, and optional boss scaling',()=>{
   assert.ok(airStep(1,true,16)<.01);

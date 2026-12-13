@@ -935,3 +935,8 @@ body.touch .touch-perf{pointer-events:none}
   body.touch .touch-stick{left:max(11px,env(safe-area-inset-left));bottom:calc(19px + env(safe-area-inset-bottom))}
   body.touch .title-wrap{padding:12px max(12px,env(safe-area-inset-left))}
 }
+
+.campaign-clue{max-width:min(500px,70vw);margin:0 auto 6px;padding:7px 10px;background:#122c36e9;border:1px solid #76cbdf88;line-height:1.45;font-size:12px;letter-spacing:.05em;color:#d2f6fb}
+.campaign-clue[hidden]{display:none}
+#touchClue{color:#ffe2ad;border-color:#e1ad69ad}
+@media(max-width:500px)and(orientation:portrait){body.touch .touch-icon{width:35px;height:35px}body.touch .touch-top{gap:4px}body.touch .campaign-clue{font-size:10px;max-width:66vw}}

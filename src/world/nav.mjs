@@ -1,5 +1,5 @@
 import { insideBoundary,heightAt } from './layout.mjs';
-const SIZE=1.8,OX=-45,OZ=-64,W=51,H=47,N=W*H;
+const SIZE=1.9,OX=-102,OZ=-124,W=108,H=86,N=W*H;
 const DIR=[[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,-1],[-1,1],[1,1]];
 class Heap {
   q=[];
@@ -59,7 +59,7 @@ export class NavGrid {
     const g=new Float32Array(N).fill(Infinity),came=new Int16Array(N).fill(-1),done=new Uint8Array(N);
     const heur=p=>Math.hypot(p.x-goal.x,p.z-goal.z);
     open.push(start,heur(nodes[start]));g[start]=0;
-    while(open.length && this.lastExpanded<1800){
+    while(open.length && this.lastExpanded<4100){
       const [i]=open.pop();if(done[i])continue;done[i]=1;this.lastExpanded++;
       if(i===end){
         const route=[];for(let at=end;at!==-1;at=came[at])route.push(nodes[at]);
