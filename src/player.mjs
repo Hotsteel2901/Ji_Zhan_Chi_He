@@ -2,6 +2,7 @@
 //  玩家：移动 / 跳跃 / 游泳（已移除跑酷机制：滑铲/壁跑/蹬墙跳/翻越/翻滚）
 // ============================================================
 import * as THREE from 'three';
+import { clipVelocity } from './collision.mjs';
 import {
   GRAV, JUMP_V, AUTO_STEP, COYOTE, JUMP_BUF,
   WALK, SPRINT, AIR_CTRL, SWIM_V, SWIM_UP, WADE,
@@ -110,7 +111,8 @@ export class Player {
     if (inp.aim) speed *= 0.58;
 
     _wish.set(0, 0, 0).addScaledVector(_fwd, inp.fwd).addScaledVector(_right, inp.strafe);
-    if (_wish.lengthSq() > 0) _wish.normalize().multiplyScalar(speed);
+    if (_wish.lengthSq() > 1) _wish.normalize();
+    _wish.multiplyScalar(speed);
 
     if (p.submerged) {
       // 游泳：沿视线推进
@@ -119,7 +121,8 @@ export class Player {
       const wish3 = new THREE.Vector3();
       if (inp.fwd) wish3.addScaledVector(look, inp.fwd);
       if (inp.strafe) wish3.addScaledVector(_right, inp.strafe);
-      if (wish3.lengthSq() > 0) wish3.normalize().multiplyScalar(SWIM_V);
+      if (wish3.lengthSq() > 1) wish3.normalize();
+      wish3.multiplyScalar(SWIM_V*p.speedMult);
       p.vel.x += (wish3.x - p.vel.x) * k;
       p.vel.z += (wish3.z - p.vel.z) * k;
     } else {
@@ -166,10 +169,18 @@ export class Player {
     else p.fallPeak = Math.max(p.fallPeak ?? p.pos.y, p.pos.y);
 
     // ---- 位移 + 碰撞 ----
-    _delta.set(p.vel.x * dt, p.vel.y * dt, p.vel.z * dt);
-    const stepUp = p.onGround ? AUTO_STEP : 0.06;
+    const current=feetBelow?(vol.calm?.22:1)*Math.min(1,p.waterDepth/.9):0;
+    _delta.set((p.vel.x+(vol?.flowX??0)*current)*dt, p.vel.y * dt, (p.vel.z+(vol?.flowZ??0)*current)*dt);
+    if(headBelow && !inp.up && !inp.down)_delta.y+=clamp(this.lookDirection(_look).y*inp.fwd,-.66,.66)*2.3*dt;
+    const stepUp = p.onGround || feetBelow ? AUTO_STEP : 0.06;
+    if(p.onGround&&p.vel.y<=0&&this.world.collision?.terrain){
+      const y=this.world.collision.terrain(p.pos.x+_delta.x,p.pos.z+_delta.z).y;
+      if(y>=p.pos.y-.30&&y<=p.pos.y+stepUp)_delta.y=Math.min(_delta.y,y-p.pos.y-.005);
+    }
     this.world.moveAndCollide(p.pos, _delta, PLAYER_R, PLAYER_H, stepUp, this._colOut);
+    clipVelocity(p.vel,this._colOut);
     const wasOnGround = p.onGround;
+    if(this._colOut.grounded&&!feetBelow&&this.world.lastDry&&this.world.groundAt(p.pos.x,p.pos.z,p.pos.y,.02).found){this.world.lastDry={x:p.pos.x,y:p.pos.y,z:p.pos.z};}
     p.onGround = this._colOut.grounded;
     if (p.onGround) {
       p.groundTag = this._colOut.groundTag || 'tile';
@@ -202,8 +213,8 @@ export class Player {
 
     // 兜底
     if (p.pos.y < -12) {
-      const g = this.world.groundAt(p.pos.x, p.pos.z, 99, 99);
-      p.pos.y = (g.found ? g.y : 0) + 0.1;
+      const safe=this.world.lastDry??{x:0,y:0,z:2};
+      p.pos.set(safe.x,safe.y+.1,safe.z);
       p.vel.set(0, 0, 0);
       p.fallPeak = p.pos.y;
     }

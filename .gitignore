@@ -14,3 +14,7 @@ test-drive.html
 
 # 本地日志
 *.log
+/node_modules/
+/vendor/
+/release/
+/dist/

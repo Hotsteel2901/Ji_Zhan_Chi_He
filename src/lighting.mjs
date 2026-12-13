@@ -55,6 +55,7 @@ export class Lighting {
     this.scene.remove(this.ambient);
     this.scene.remove(this.sky);
     this.scene.remove(this.playerLight);
+    this.scene.remove(this.headLamp);this.scene.remove(this.headLamp.target);
     for (const slot of this.pool) this.scene.remove(slot.light);
   }
 
@@ -106,6 +107,7 @@ export class Lighting {
         slot.intensity = damp(slot.intensity, target, 9, dt);
       }
       slot.light.intensity = slot.intensity;
+      if(!slot.lamp&&slot.intensity<.01)slot.light.visible=false;
     }
   }
 
@@ -160,6 +162,7 @@ export class Lighting {
         slot.light.visible = true;
         slot.light.color.setHex(slot.lamp.color);
         slot.light.distance = slot.lamp.distance + 2;
+        slot.light.position.set(slot.lamp.x,slot.lamp.y,slot.lamp.z);
       }
     }
   }

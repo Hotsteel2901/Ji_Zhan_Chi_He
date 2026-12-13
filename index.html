@@ -13,8 +13,8 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
   }
 }
 </script>
@@ -56,6 +56,7 @@
     <button id="touchJump" class="touch-btn small" type="button">跳跃</button>
     <button id="touchEcho" class="touch-btn small" type="button">脉冲</button>
     <button id="touchWeapon" class="touch-btn small" type="button">换枪</button>
+    <button id="touchInteract" class="touch-btn small" type="button" hidden>校准</button>
     <button id="touchDive" class="touch-btn small" type="button">下潜</button>
   </div>
 
@@ -70,6 +71,7 @@
       <div class="objective-count"><b id="shardNum">0</b><span>/ 12 碎片</span></div>
       <div class="objective-sub" id="objSub">在池核中收集 4 枚回声碎片</div>
       <div class="objective-side" id="objSide"></div>
+      <div class="objective-side" id="relayHud">潮汐站 0/2</div>
       <div class="pips" id="shardPips"></div>
     </div>
   </div>
@@ -88,14 +90,14 @@
   <div class="hud-topright">
     <div class="minimap-panel">
       <canvas id="minimap" width="320" height="320"></canvas>
-      <div class="minimap-label">SECTOR MAP</div>
+      <div class="minimap-label">TIDAL MAP</div>
       <div class="minimap-n" id="mapCoord">0 : 0</div>
     </div>
     <div class="killfeed" id="killfeed"></div>
   </div>
 
   <div id="streakBanner" class="streak-banner"></div>
-  <div id="exitHint" class="exit-hint"><span class="beacon-ico"></span>出口信标已点亮 —— 前往塔顶信标</div>
+  <div id="exitHint" class="exit-hint"><span class="beacon-ico"></span>出口信标已点亮 —— 前往穹顶信标</div>
 
   <div id="bossBar" class="boss-bar">
     <div class="boss-head"><span class="boss-name">守潮者 · WARDEN</span><span class="boss-pct" id="bossPct">100%</span></div>
@@ -135,6 +137,7 @@
       <div class="echo-label"><b>F</b> 回声脉冲</div>
     </div>
     <div id="moveState" class="move-state"></div>
+    <div id="airHud" class="air-hud" hidden>氧气 <span><i id="airFill"></i></span></div>
     <div id="prompt" class="prompt"></div>
   </div>
 
@@ -169,7 +172,7 @@
     <div class="title-left">
       <div class="title-en">A LIMINAL SPACE · POOLCORE</div>
       <h1 class="title-zh">激 战 池 核</h1>
-      <div class="title-sub">POOLCORE <em>v4</em> — 无尽室内泳池 · 回声碎片 · 生存射击<br><span style="font-size:11px;letter-spacing:.26em;opacity:.75">5 首程序化 D&amp;B · 实时合成 · M 开关 · [ ] 切歌</span><span class="title-mobile">手机：左摇杆移动 · 拖动转向 · 右侧按钮战斗</span></div>
+      <div class="title-sub">POOLCORE <em>v5</em> · 潮汐档案<br><span style="font-size:11px;letter-spacing:.26em;opacity:.75">潮汐双站 · 曲面池核 · 自适应原声 · M 静音</span><span class="title-mobile">手机：左摇杆移动 · 拖动转向 · 右侧按钮战斗</span></div>
       <div class="title-seed">
         <label>世界种子</label>
         <input id="seedInput" type="text" maxlength="24" placeholder="随机" spellcheck="false" />
@@ -178,26 +181,26 @@
       </div>
       <div class="menu-btns">
         <button class="btn btn-primary" id="btnStart">开始探索</button>
-        <button class="btn" id="btnContinue">继续上一次</button>
+        <button class="btn" id="btnContinue">复用上次种子</button>
         <button class="btn" id="btnSettings">设置</button>
         <button class="btn" id="btnHelp">操作说明</button>
       </div>
       <div class="title-foot">
         <span id="musicLabel">♪ 待机</span>
         <span class="sep">·</span>
-        <span>M 音乐开关</span>
+        <button class="mini-btn" id="btnMusicMute" type="button" aria-pressed="false">音乐开关 / M</button>
       </div>
     </div>
     <div class="title-right">
       <div class="hint-card">
         <div class="hint-title">目标</div>
-        <p>收集 <b>12 枚四类回声碎片</b>，点亮塔顶信标；<b>守潮者</b>会封锁出口，击败它才能离开。</p>
+        <p>收集 <b>12 枚四类回声碎片</b>，点亮穹顶信标；<b>守潮者</b>会封锁出口，击败它才能离开。</p>
         <div class="hint-title">回声</div>
         <p>潮汐强化生命、余烬强化伤害、漂流强化机动、虚空强化射速与 <b>F 回声脉冲</b>。同类三枚触发共鸣。</p>
         <div class="hint-title">生存</div>
-        <p>溺影会从水中、门后、阴影里出现。它们讨厌光，但更讨厌你。<b>Tab</b> 查看任务日志。</p>
-        <div class="hint-title">配乐 · 5 首程序化 D&amp;B</div>
-        <p style="font-size:11px;line-height:1.75;opacity:.82">01 冷水循环 · 02 瓷砖深渊 · 03 氯气黎明<br>04 泵房脉冲 · 05 回声溺亡<br><span style="opacity:.7">全部由 WebAudio 实时合成 · M 开关 · [ ] 切歌</span></p>
+        <p>岸上绕行更安全，水中横切更快，但要留意氧气。接近潮汐站时 <b>长按 E</b>（触屏长按校准）或用脉冲复位。<b>Tab</b> 查看任务。</p>
+        <div class="hint-title">配乐 · 潮汐档案原声</div>
+        <p style="font-size:11px;line-height:1.75;opacity:.82">琥珀水位 · 玻璃环流 · 断潮节拍 · 潮位倒悬<br>穹顶回光 · 沉音<br><span style="opacity:.7">随场景自动混音 · M 开关 · [ ] 手动试听</span></p>
       </div>
     </div>
   </div>
@@ -332,7 +335,7 @@
       </div>
       <div class="help-col">
         <h3>探索</h3>
-        <p>收集 <b>12 枚四类碎片</b> → 信标共鸣 → 击败<b>守潮者</b> → 抵达塔顶逃离</p>
+        <p>收集 <b>12 枚四类碎片</b> → 信标共鸣 → 击败<b>守潮者</b> → 抵达穹顶逃离</p>
         <p>同类三枚触发<b>共鸣</b>；罗盘与信标会指向最近的目标</p>
         <h3>生存</h3>
         <p>溺影会游泳、爬出水面、从拐角伏击。击杀掉落血包与弹药</p>

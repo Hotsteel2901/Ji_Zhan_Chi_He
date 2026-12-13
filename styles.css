@@ -915,3 +915,21 @@ body.touch .journal-body { max-height: 66dvh; }
   body.touch .menu-btns .btn { padding: 10px 20px; font-size: 15px; }
   body.touch .title-foot { grid-area: foot; margin-top: 4px; }
 }
+.air-hud{font-size:11px;letter-spacing:.17em;color:#a8eff4;padding:5px 9px;background:#112b39d9;border:1px solid #65bdd45e;margin:0 auto 4px;width:max-content}
+.air-hud span{display:inline-block;width:75px;height:4px;background:#2f5062;vertical-align:middle;overflow:hidden}
+#airFill{display:block;height:100%;background:#80e9f7;transform-origin:left}
+.air-hud.lowair{color:#ffd3a8;border-color:#f59369}.air-hud.lowair i{background:#ff976f!important}
+#touchInteract[hidden],.air-hud[hidden]{display:none!important}
+#touchInteract{right:174px;bottom:80px;color:#fbc482;border-color:#e3a96aac}
+body.touch .touch-top{right:max(12px,env(safe-area-inset-right));top:max(10px,env(safe-area-inset-top))}
+body.touch .touch-stick{left:max(12px,env(safe-area-inset-left));bottom:calc(16px + env(safe-area-inset-bottom))}
+body.touch .touch-actions{right:max(10px,env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom))}
+body.touch .touch-perf{pointer-events:none}
+.screen{overscroll-behavior:contain}
+@media(max-width:420px)and(orientation:portrait){
+  body.touch .touch-actions{right:max(7px,env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));transform:scale(.78)}
+  body.touch .touch-top{right:max(9px,env(safe-area-inset-right))}
+  body.touch .hud-topright{right:max(9px,env(safe-area-inset-right))}
+  body.touch .touch-stick{left:max(11px,env(safe-area-inset-left));bottom:calc(19px + env(safe-area-inset-bottom))}
+  body.touch .title-wrap{padding:12px max(12px,env(safe-area-inset-left))}
+}

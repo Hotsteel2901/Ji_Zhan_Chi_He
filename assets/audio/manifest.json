@@ -1,0 +1,191 @@
+{
+  "menu": {
+    "frames": 675840,
+    "sampleRate": 32000,
+    "duration": 21.12,
+    "loop": true,
+    "peakBeforeLimiter": 0.34386
+  },
+  "explore": {
+    "frames": 731429,
+    "sampleRate": 32000,
+    "duration": 22.857156,
+    "loop": true,
+    "peakBeforeLimiter": 0.43469
+  },
+  "danger": {
+    "frames": 731429,
+    "sampleRate": 32000,
+    "duration": 22.857156,
+    "loop": true,
+    "peakBeforeLimiter": 0.34647
+  },
+  "boss": {
+    "frames": 731429,
+    "sampleRate": 32000,
+    "duration": 22.857156,
+    "loop": true,
+    "peakBeforeLimiter": 0.57691
+  },
+  "victory": {
+    "frames": 276480,
+    "sampleRate": 32000,
+    "duration": 8.64,
+    "loop": false,
+    "peakBeforeLimiter": 0.33152
+  },
+  "loss": {
+    "frames": 276480,
+    "sampleRate": 32000,
+    "duration": 8.64,
+    "loop": false,
+    "peakBeforeLimiter": 0.27598
+  },
+  "smg": {
+    "frames": 6720,
+    "sampleRate": 32000,
+    "duration": 0.21,
+    "loop": false,
+    "peakBeforeLimiter": 0.89964
+  },
+  "rifle": {
+    "frames": 9600,
+    "sampleRate": 32000,
+    "duration": 0.3,
+    "loop": false,
+    "peakBeforeLimiter": 1.00396
+  },
+  "shotgun": {
+    "frames": 13760,
+    "sampleRate": 32000,
+    "duration": 0.43,
+    "loop": false,
+    "peakBeforeLimiter": 1.04852
+  },
+  "rail": {
+    "frames": 24320,
+    "sampleRate": 32000,
+    "duration": 0.76,
+    "loop": false,
+    "peakBeforeLimiter": 0.96725
+  },
+  "splash": {
+    "frames": 16960,
+    "sampleRate": 32000,
+    "duration": 0.53,
+    "loop": false,
+    "peakBeforeLimiter": 0.61171
+  },
+  "waterhit": {
+    "frames": 6080,
+    "sampleRate": 32000,
+    "duration": 0.19,
+    "loop": false,
+    "peakBeforeLimiter": 0.65094
+  },
+  "step": {
+    "frames": 4800,
+    "sampleRate": 32000,
+    "duration": 0.15,
+    "loop": false,
+    "peakBeforeLimiter": 0.67026
+  },
+  "stepwet": {
+    "frames": 7680,
+    "sampleRate": 32000,
+    "duration": 0.24,
+    "loop": false,
+    "peakBeforeLimiter": 0.60284
+  },
+  "relay": {
+    "frames": 40320,
+    "sampleRate": 32000,
+    "duration": 1.26,
+    "loop": false,
+    "peakBeforeLimiter": 0.34582
+  },
+  "pulse": {
+    "frames": 32000,
+    "sampleRate": 32000,
+    "duration": 1.0,
+    "loop": false,
+    "peakBeforeLimiter": 0.65564
+  },
+  "warden": {
+    "frames": 32960,
+    "sampleRate": 32000,
+    "duration": 1.03,
+    "loop": false,
+    "peakBeforeLimiter": 0.74109
+  },
+  "pop": {
+    "frames": 9920,
+    "sampleRate": 32000,
+    "duration": 0.31,
+    "loop": false,
+    "peakBeforeLimiter": 0.66027
+  },
+  "reload": {
+    "frames": 8000,
+    "sampleRate": 32000,
+    "duration": 0.25,
+    "loop": false,
+    "peakBeforeLimiter": 0.63049
+  },
+  "hit": {
+    "frames": 5760,
+    "sampleRate": 32000,
+    "duration": 0.18,
+    "loop": false,
+    "peakBeforeLimiter": 0.33093
+  },
+  "heal": {
+    "frames": 15360,
+    "sampleRate": 32000,
+    "duration": 0.48,
+    "loop": false,
+    "peakBeforeLimiter": 0.34782
+  },
+  "shard": {
+    "frames": 17280,
+    "sampleRate": 32000,
+    "duration": 0.54,
+    "loop": false,
+    "peakBeforeLimiter": 0.38751
+  },
+  "ui": {
+    "frames": 3040,
+    "sampleRate": 32000,
+    "duration": 0.095,
+    "loop": false,
+    "peakBeforeLimiter": 0.18072
+  },
+  "spit": {
+    "frames": 12480,
+    "sampleRate": 32000,
+    "duration": 0.39,
+    "loop": false,
+    "peakBeforeLimiter": 0.73315
+  },
+  "dive": {
+    "frames": 17920,
+    "sampleRate": 32000,
+    "duration": 0.56,
+    "loop": false,
+    "peakBeforeLimiter": 0.26884
+  },
+  "pump": {
+    "frames": 256000,
+    "sampleRate": 32000,
+    "duration": 8.0,
+    "loop": true,
+    "peakBeforeLimiter": 0.18925
+  },
+  "hall": {
+    "frames": 256000,
+    "sampleRate": 32000,
+    "duration": 8.0,
+    "loop": true,
+    "peakBeforeLimiter": 0.18674
+  }
+}

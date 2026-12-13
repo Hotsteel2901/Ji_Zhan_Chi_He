@@ -2,6 +2,7 @@
 //  枪械：精细程序化模型 / 弹道 / 后坐力 / ADS / 换弹 / 三种武器
 // ============================================================
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GUNS, GUN_ORDER } from './config.mjs';
 import { clamp, damp, glowTexture } from './util.mjs';
 
@@ -138,6 +139,12 @@ export class WeaponSystem {
   }
 
   // ----------------------------------------------------------
+  resetTransient(){
+    for(const s of Object.values(this.slots)){
+      s.cooldown=0;s.bloom=0;s.shotsFired=0;s.reloadT=0;s.reloading=false;s.reloadShell=false;s.reloadStep=0;s.pumpT=0;
+    }
+    this.aimK=0;this.lastFire=-99;this.switchT=0;this.kick=this.kickRot=this.recoverPitch=this.recoverYaw=0;
+  }
   fire() {
     const s = this.slot, def = s.def;
     const p = this.player;
@@ -156,6 +163,7 @@ export class WeaponSystem {
     s.ammo--;
     s.cooldown = (60 / def.rpm) / Math.max(0.25, this.fireRateMult);
     s.shotsFired++;
+    this.onShot?.();
     this.onAmmoChange && this.onAmmoChange();
 
     // 后坐力：立即上跳 + 随时间回落
@@ -430,6 +438,7 @@ function solidHitWidth(solid) {
   const n = solid.normal;
   const c = solid.collider;
   if (!c || c.ramp) return 0.3;
+  if(c.obb){const b=c.obb;const x=n.x*b.c-n.z*b.s,z=n.x*b.s+n.z*b.c;return Math.abs(x)>.5?b.maxX-b.minX:Math.abs(z)>.5?b.maxZ-b.minZ:b.maxY-b.minY;}
   if (Math.abs(n.x) > 0.5) return c.maxX - c.minX;
   if (Math.abs(n.y) > 0.5) return c.maxY - c.minY;
   return c.maxZ - c.minZ;
@@ -441,10 +450,12 @@ function solidHitWidth(solid) {
 function buildGunModel(kind) {
   const def = GUNS[kind];
   const group = new THREE.Group();
-  const steel = new THREE.MeshStandardMaterial({ color: 0x4b565e, roughness: 0.32, metalness: 0.78 });
+  const colors={smg:[0x7cabae,0x3beddf],rifle:[0x8e89a9,0xc5a6ff],shotgun:[0xa67b54,0xffae69],rail:[0x9b9cb5,0x88a5ff]};
+  const [coat,hue]=colors[kind];
+  const steel = new THREE.MeshStandardMaterial({ color: coat, roughness: 0.32, metalness: 0.54 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x323b42, roughness: 0.58, metalness: 0.4 });
   const polymer = new THREE.MeshStandardMaterial({ color: 0x20272e, roughness: 0.72, metalness: 0.16 });
-  const accent = new THREE.MeshStandardMaterial({ color: 0x1a3d49, emissive: 0x2fe0f5, emissiveIntensity: 1.25, roughness: 0.4 });
+  const accent = new THREE.MeshStandardMaterial({ color: 0x1a3d49, emissive: hue, emissiveIntensity: .90, roughness: 0.4 });
   const brass = new THREE.MeshStandardMaterial({ color: 0xa8843c, roughness: 0.35, metalness: 0.9 });
 
   const add = (geo, mat, x = 0, y = 0, z = 0, o = {}) => {
@@ -456,7 +467,16 @@ function buildGunModel(kind) {
     group.add(m);
     return m;
   };
-  const B = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+  const B=(w,h,d)=>{
+    if(Math.min(w,h,d)<.015)return new THREE.BoxGeometry(w,h,d);
+    const q=Math.min(w,h,d)*.15,x=w/2-q,y=h/2-q;
+    const p=new THREE.Shape();
+    p.moveTo(-x+q,-y);p.lineTo(x-q,-y);p.quadraticCurveTo(x,-y,x,-y+q);
+    p.lineTo(x,y-q);p.quadraticCurveTo(x,y,x-q,y);
+    p.lineTo(-x+q,y);p.quadraticCurveTo(-x,y,-x,y-q);
+    p.lineTo(-x,-y+q);p.quadraticCurveTo(-x,-y,-x+q,-y);
+    return new THREE.ExtrudeGeometry(p,{depth:d-2*q,bevelThickness:q,bevelSize:q,bevelSegments:2,curveSegments:3}).translate(0,0,-d/2+q);
+  };
   const C = (r, h, seg = 10) => new THREE.CylinderGeometry(r, r, h, seg);
 
   let slide = null, pump = null, slideZ = 0, pumpZ = 0;
@@ -594,6 +614,28 @@ function buildGunModel(kind) {
     add(B(0.09, 0.06, 0.02), steel, 0, 0.02, -0.5);
   }
 
+  // Project-specific ceramic shells, luminous inlays and ribbed protected skins.
+  const ceramic=new THREE.MeshStandardMaterial({color:coat,roughness:.45,metalness:.31});
+  for(const side of [-1,1]){
+    const p=add(B(.018,.046,.155),ceramic,side*.042,.049,-.047,{rx:kind==='rail'?.14:.06,ry:side*.05});
+    add(B(.004,.008,.134),accent,side*.053,.068,-.055,{ry:side*.05});
+    for(let n=0;n<3;n++)add(B(.005,.019,.007),accent,side*.052,.043,-.018+n*.017,{rx:.40});
+    add(new THREE.SphereGeometry(.008,8,5),brass,side*.052,.039,.026);
+  }
+  const bucket=new Map();
+  for(const part of [...group.children]){
+    if(part===slide||part===pump||part.userData.mag)continue;
+    // Keep actual reload, pump and slide groups independently animated.
+    if(pump && part.position.z<-.23 && part.position.z>-.53 && Math.abs(part.position.x)>.031 && part.material===dark){
+      part.position.sub(pump.position);pump.add(part);continue;
+    }
+    part.updateMatrix();
+    const geom=part.geometry.index?part.geometry.toNonIndexed():part.geometry.clone();
+    geom.applyMatrix4(part.matrix);
+    (bucket.get(part.material)||bucket.set(part.material,[]).get(part.material)).push(geom);
+    group.remove(part);part.geometry.dispose();
+  }
+  for(const [mat,l] of bucket){const g=mergeGeometries(l);for(const p of l)p.dispose();group.add(new THREE.Mesh(g,mat));}
   group.traverse((o) => { if (o.isMesh || o.isSprite) o.layers.enable(1); });
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.035, muzzleZ);

@@ -1,6 +1,7 @@
 // ============================================================
 //  UI：菜单流转 / HUD / 设置 / 小地图 / 罗盘 / 伤害反馈
 // ============================================================
+import { OUTLINE, BASINS, BOARDS } from './world/layout.mjs';
 import { projectToScreen, clamp } from './util.mjs';
 import { GUN_ORDER, SHARD_COUNT, CELL, SHARD_TYPES, SHARD_ORDER } from './config.mjs';
 
@@ -700,65 +701,44 @@ export class UI {
     ctx.clearRect(0, 0, W, H);
     const world = g.world;
     const p = g.player;
-    const cellPx = 15;
-    const px = p.pos.x / CELL, pz = p.pos.z / CELL;
-    const cx = Math.round(px), cz = Math.round(pz);
-    const range = Math.ceil((W / 2) / cellPx) + 1;
-    ctx.save();
-    ctx.translate(W / 2, H / 2);
-    const dpr = 1;
-    void dpr;
-    for (let dx = -range; dx <= range; dx++) {
-      for (let dz = -range; dz <= range; dz++) {
-        const x = cx + dx, z = cz + dz;
-        const key = x + ',' + z;
-        const visited = world.visits.has(key);
-        const cell = world.cells.get(key);
-        if (!visited && !cell) continue;
-        const sx = (x - px) * cellPx;
-        const sz = (z - pz) * cellPx;
-        const type = cell ? cell.type : null;
-        if (!visited) {
-          ctx.fillStyle = 'rgba(10, 26, 31, 0.35)';
-        } else if (type === 'pool' || type === 'lane' || type === 'sky' || type === 'spa' || type === 'slide') {
-          ctx.fillStyle = 'rgba(24, 78, 96, 0.72)';
-        } else if (type === 'garden') {
-          ctx.fillStyle = 'rgba(28, 70, 52, 0.72)';
-        } else if (type === 'sauna') {
-          ctx.fillStyle = 'rgba(72, 52, 34, 0.72)';
-        } else if (type === 'filter' || type === 'pump') {
-          ctx.fillStyle = 'rgba(46, 54, 60, 0.75)';
-        } else {
-          ctx.fillStyle = 'rgba(18, 44, 52, 0.72)';
-        }
-        ctx.fillRect(sx - cellPx / 2 + 0.5, sz - cellPx / 2 + 0.5, cellPx - 1, cellPx - 1);
-        if (visited && cell && (cell.hasUpper)) {
-          ctx.strokeStyle = 'rgba(120, 220, 240, 0.25)';
-          ctx.strokeRect(sx - cellPx / 2 + 2.5, sz - cellPx / 2 + 2.5, cellPx - 5, cellPx - 5);
-        }
-      }
+    const factor=3.27,px=p.pos.x,pz=p.pos.z;
+    const cx=Math.round(px/9),cz=Math.round(pz/9);
+    ctx.save();ctx.translate(W/2,H/2);
+    const at=(x,z)=>[(x-px)*factor,(z-pz)*factor];
+    function path(points,closed=true){ctx.beginPath();points.forEach(([x,z],i)=>{const [a,b]=at(x,z);i?ctx.lineTo(a,b):ctx.moveTo(a,b);});if(closed)ctx.closePath();}
+    path(OUTLINE);ctx.fillStyle='#102b38';ctx.fill();ctx.strokeStyle='#65abb6';ctx.lineWidth=2;ctx.stroke();
+    for(const v of BASINS){
+      const [a,b]=at(v.x,v.z);
+      ctx.fillStyle='rgba(68,185,213,.35)';ctx.strokeStyle='rgba(98,228,246,.58)';ctx.lineWidth=1;
+      ctx.beginPath();ctx.ellipse(a,b,v.w*factor*.97,v.d*factor*.97,v.a,0,Math.PI*2);ctx.fill();ctx.stroke();
     }
-    // 水体
-    for (const v of world.waterVolumes) {
-      const vx = (v.minX / CELL - px) * cellPx, vz = (v.minZ / CELL - pz) * cellPx;
-      const vw = (v.maxX - v.minX) / CELL * cellPx, vh = (v.maxZ - v.minZ) / CELL * cellPx;
-      if (vw < 0.5) continue;
-      ctx.fillStyle = 'rgba(80, 200, 235, 0.3)';
-      ctx.fillRect(vx, vz, vw, vh);
+    for(const c of world.collision.colliders){
+      if(c.tag!=='arc')continue;
+      const {x,z,c:n,s,minX,maxX}=c.obb;
+      ctx.strokeStyle='#a1a7ca';ctx.lineWidth=2;
+      path([[x+minX*n,z-minX*s],[x+maxX*n,z-maxX*s]],false);ctx.stroke();
+    }
+    ctx.font='12px monospace';ctx.textAlign='center';
+    for(const [num,,,x,z] of BOARDS){const [a,b]=at(x,z);ctx.fillStyle='#e1d8b9';ctx.fillText(num,a,b);}
+    for(const r of world.relays){
+      const [a,b]=at(r.x,r.z);
+      ctx.fillStyle=r.on?'#7feccc':'#ffb665';
+      ctx.strokeStyle='#fff';ctx.fillRect(a-4,b-4,8,8);
+      if(r.on)ctx.strokeRect(a-5,b-5,10,10);
     }
     // 碎片（按类型着色）
     for (const s of g.shards) {
       if (s.collected) continue;
-      const sx = (s.entry.spot.x / CELL - px) * cellPx;
-      const sz = (s.entry.spot.z / CELL - pz) * cellPx;
+      const sx = (s.entry.spot.x - px) * factor;
+      const sz = (s.entry.spot.z - pz) * factor;
       const type = SHARD_TYPES[s.type];
       ctx.fillStyle = type ? type.css : '#7ce7ff';
       ctx.beginPath(); ctx.arc(sx, sz, 3.6, 0, 7); ctx.fill();
     }
     // 出口 / 首领
     if (g.exitActive && g.exitPos) {
-      const sx = (g.exitPos.x / CELL - px) * cellPx;
-      const sz = (g.exitPos.z / CELL - pz) * cellPx;
+      const sx = (g.exitPos.x - px) * factor;
+      const sz = (g.exitPos.z - pz) * factor;
       const gold = g.exitUnlocked;
       ctx.fillStyle = gold ? '#ffcf7a' : '#ff6a55';
       ctx.beginPath(); ctx.arc(sx, sz, 4.6, 0, 7); ctx.fill();
@@ -766,8 +746,8 @@ export class UI {
       ctx.beginPath(); ctx.arc(sx, sz, 6.8, 0, 7); ctx.stroke();
     }
     if (g.boss && !g.boss.dying) {
-      const sx = (g.boss.pos.x / CELL - px) * cellPx;
-      const sz = (g.boss.pos.z / CELL - pz) * cellPx;
+      const sx = (g.boss.pos.x - px) * factor;
+      const sz = (g.boss.pos.z - pz) * factor;
       const pulse = 4.5 + Math.sin(performance.now() / 180) * 1.4;
       ctx.fillStyle = '#ff5a44';
       ctx.beginPath(); ctx.arc(sx, sz, 4.2, 0, 7); ctx.fill();
@@ -779,8 +759,8 @@ export class UI {
       if (e.dying) continue;
       const d = Math.hypot(e.pos.x - p.pos.x, e.pos.z - p.pos.z);
       if (d > 26 || e.spottedT <= 0) continue;
-      const sx = (e.pos.x / CELL - px) * cellPx;
-      const sz = (e.pos.z / CELL - pz) * cellPx;
+      const sx = (e.pos.x - px) * factor;
+      const sz = (e.pos.z - pz) * factor;
       ctx.fillStyle = d < 12 ? '#ff5a44' : 'rgba(255, 90, 68, 0.6)';
       ctx.beginPath(); ctx.arc(sx, sz, 3, 0, 7); ctx.fill();
     }

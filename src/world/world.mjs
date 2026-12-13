@@ -1,469 +1,281 @@
-// ============================================================
-//  世界：确定性规划 + 分块流式构建 + 空间查询
-// ============================================================
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CELL, H, CHUNK, FLOOR_H, Y1, Y2, WATER_Y, QUALITY } from '../config.mjs';
-import { CollisionWorld } from '../collision.mjs';
-import { texLib } from '../util.mjs';
-import { Builder, materials } from './build.mjs';
-import { buildCell, cellType, hasUpper, topOf, levelsOf, shardSpotsFor } from './cells.mjs';
-import { buildSeam, seamDoorAt } from './seams.mjs';
+import { CollisionWorld, OrientedCollider } from '../collision.mjs';
+import { OUTLINE, BASINS, BOARDS, RELAYS, SHARDS, EXIT, CRATES, BOSS, SEA,
+  insideBoundary,heightAt,terrainTriangles,shoreTriangles,basinDist } from './layout.mjs';
+import { NavGrid } from './nav.mjs';
+import { materials } from './build.mjs';
 
-const AO_BUCKETS = new Set(['tile', 'pool', 'concrete', 'metal', 'trim', 'accent', 'grate', 'hazard', 'plastic', 'dark', 'ropeRed', 'ropeWhite', 'ropeBlue', 'wood', 'woodDark', 'leaf', 'foliage']);
-
+const TAU=2*Math.PI;
 export class World {
-  constructor(scene, seed) {
-    this.scene = scene;
-    this.seed = seed;
-    this.collision = new CollisionWorld();
-    this.cells = new Map();
-    this.chunks = new Map();
-    this.buildQueue = [];
-    this.waterVolumes = [];
-    this.stairRamps = [];
-    this.lamps = [];
-    this.emitters = [];
-    this.visits = new Set();
-    this.lastChunk = { x: Infinity, z: Infinity };
-    this.renderDist = 1;
-    this.buildBudget = 3;         // 每帧最多生成的房间数
-    this.onChunkBuilt = null;
-    this._pendingColliders = [];
-    this._pendingRamps = [];
-    this._pendingWater = [];
-    this._aoCache = null;
-    this.stats = { cells: 0, builds: 0 };
+  constructor(scene,seed){
+    this.scene=scene;this.seed=seed;this.collision=new CollisionWorld();
+    this.collision.terrain=(x,z)=>({y:heightAt(x,z),tag:heightAt(x,z)<SEA?'pool':'tile'});
+    this.collision.terrainRay=(o,d,len)=>this.terrainRay(o,d,len);
+    this.cells=new Map();this.chunks=new Map();this.visits=new Set();this.stairRamps=[];
+    this.emitters=[];this.lamps=[];this.stats={cells:4,builds:1};
+    this.waterVolumes=BASINS.map(b=>({...b,minX:b.x-14,maxX:b.x+14,minZ:b.z-12,maxZ:b.z+12,surface:SEA,floor:-b.depth}));
+    this.relays=RELAYS.map(r=>({...r,y:heightAt(r.x,r.z),on:false}));
+    this.buckets=new Map();this.mats={};
+    this.bossSpot={...BOSS,y:heightAt(BOSS.x,BOSS.z)};
+    this.lastDry={x:0,y:0,z:2};
   }
-
-  setQuality(preset) {
-    const q = QUALITY[preset] || QUALITY.high;
-    this.renderDist = q.renderDist;
-    this.buildBudget = preset === 'low' ? 4 : 3;
+  setQuality(preset){
+    this.preset=preset;
+    if(this.graph)this.graph.traverse(m=>{if(m.userData.detail)m.visible=preset!=='low';});
+    materials().water.uniforms.uLite.value=preset==='low'?1:0;
   }
-
-  cellKey(cx, cz) { return cx + ',' + cz; }
-  chunkKey(bcx, bcz) { return bcx + ',' + bcz; }
-
-  // ----------------------------------------------------------
-  // 规划 & 构建
-  // ----------------------------------------------------------
-  ensureCell(cx, cz) {
-    const key = this.cellKey(cx, cz);
-    let cell = this.cells.get(key);
-    if (cell) return cell;
-    const type = cellType(cx, cz, this.seed);
-    cell = {
-      key, cx, cz, type,
-      cxw: cx * CELL, czw: cz * CELL,
-      hasUpper: hasUpper(type), top: topOf(type), levels: levelsOf(type),
-      doorAt: {
-        E: seamDoorAt(cx, cz, 'E', this.seed),
-        S: seamDoorAt(cx, cz, 'S', this.seed),
-        N: seamDoorAt(cx, cz - 1, 'S', this.seed),
-        W: seamDoorAt(cx - 1, cz, 'E', this.seed),
-      },
-      colliders: [], ramps: [], geo: {}, decals: [], signs: [],
-      lamps: [], water: [], emitters: [], shardSpots: [],
-      built: false, chunk: this.chunkKey(Math.floor(cx / CHUNK), Math.floor(cz / CHUNK)),
+  add(mat,g){(this.buckets.get(mat)||this.buckets.set(mat,[]).get(mat)).push(g);}
+  block(x,y,z,w,h,d,a=0,mat='wall',tag='wall'){
+    this.add(mat,new THREE.BoxGeometry(w,h,d).rotateY(a).translate(x,y,z));
+    if(tag)this.collision.addCollider(new OrientedCollider(x,y,z,w/2,h/2,d/2,a,tag));
+  }
+  bar(a,b,y,w,h,mat='rail',tag=null){
+    const dx=b[0]-a[0],dz=b[1]-a[1],l=Math.hypot(dx,dz);
+    this.block((a[0]+b[0])/2,y,(a[1]+b[1])/2,l+.10,h,w,Math.atan2(-dz,dx),mat,tag);
+  }
+  cyl(x,y,z,r1,r2,h,mat,seg=16){
+    this.add(mat,new THREE.CylinderGeometry(r1,r2,h,seg).translate(x,y,z));
+  }
+  lamp(x,y,z,color=0xadeeff,range=14,kind='default'){
+    this.lamps.push({x,y,z,color,distance:range,intensity:4.9,kind,id:this.lamps.length});
+  }
+  arc(cx,cz,r,start,end,n,height,mat='wall'){
+    for(let i=0;i<n;i++){
+      const point=j=>[cx+r*Math.cos(start+(end-start)*j/n),cz+r*Math.sin(start+(end-start)*j/n)];
+      const a=point(i),b=point(i+1),floor=heightAt((a[0]+b[0])/2,(a[1]+b[1])/2);
+      // Tall glass and a solid ceramic plinth use the same swept OBB for both actors and shot traces.
+      this.bar(a,b,floor+.53,.45,1.15,mat,'arc');
+      this.bar(a,b,floor+(height+1.10)/2,.17,height-1.10,'glass','arc');
+      this.bar(a,b,floor+height+.03,.32,.10,'neon');
+      this.bar(a,b,floor+.13,.62,.12,'rail');
+    }
+  }
+  arch(x,z,h,r,a,mat='rail',light='neon'){
+    const cross=(u,y)=>[x+Math.cos(a)*u,y,z+Math.sin(a)*u];
+    // Vertical elliptical ribs, metal frame plus emissive inner seam.
+    const mk=(R,H,tube)=>{
+      const pts=[];
+      for(let i=0;i<=24;i++){const p=Math.PI*i/24;pts.push(new THREE.Vector3(...cross(Math.cos(p)*R,heightAt(x,z)+.15+Math.sin(p)*H)));}
+      return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),24,tube,6,false);
     };
-    this.cells.set(key, cell);
-    const b = new Builder(cell, this);
-    buildCell(b, type, this.seed, cx, cz);
-    // 该房间拥有的接缝（东/南）
-    buildSeam(b, 'E', this.seed);
-    buildSeam(b, 'S', this.seed);
-    // 碰撞入网
-    for (const c of this._pendingColliders) this.collision.addCollider(c);
-    for (const r of this._pendingRamps) {
-      this.collision.addRamp(r);
-      if (r.tag === 'stairs') this.stairRamps.push(r);
+    this.add(mat,mk(r,h,.18));this.add(light,mk(r-.24,h-.20,.045));
+    for(const u of [-r,r]){
+      const [xx,,zz]=cross(u,0),yy=heightAt(xx,zz);
+      this.cyl(xx,yy+.22,zz,.24,.34,.44,'rail');
     }
-    this._pendingColliders.length = 0;
-    this._pendingRamps.length = 0;
-    for (const v of this._pendingWater) this.waterVolumes.push(v);
-    this._pendingWater.length = 0;
-    for (const l of cell.lamps) this.lamps.push(l);
-    for (const e of cell.emitters) this.emitters.push(e);
-    this.bakeAO(cell);
-    this.stats.cells++;
-    return cell;
   }
-
-  // ----------------------------------------------------------
-  // 环境光遮蔽（顶点色）：平面占用图 + 模糊，成本低、效果明显
-  // ----------------------------------------------------------
-  bakeAO(cell) {
-    const N = 28, res = CELL / N;
-    const ox = cell.cxw - H, oz = cell.czw - H;
-    const maps = [new Float32Array(N * N), new Float32Array(N * N), new Float32Array(N * N)];
-    const bands = [[-8, Y1 - 0.06], [Y1 - 0.06, Y2 - 0.06], [Y2 - 0.06, 99]];
-    for (const c of cell.colliders) {
-      if (c.ramp) continue;
-      for (let bi = 0; bi < 3; bi++) {
-        const [b0, b1] = bands[bi];
-        if (c.maxY < b0 || c.minY > b1) continue;
-        const pad = 0.5;
-        const x0 = Math.max(0, Math.floor((c.minX - pad - ox) / res));
-        const x1 = Math.min(N - 1, Math.ceil((c.maxX + pad - ox) / res));
-        const z0 = Math.max(0, Math.floor((c.minZ - pad - oz) / res));
-        const z1 = Math.min(N - 1, Math.ceil((c.maxZ + pad - oz) / res));
-        const m = maps[bi];
-        for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) m[iz * N + ix] = 1;
-      }
-    }
-    // 模糊两遍
-    for (let pass = 0; pass < 2; pass++) {
-      for (let bi = 0; bi < 3; bi++) {
-        const m = maps[bi], out = new Float32Array(N * N);
-        for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
-          let s = 0, n = 0;
-          for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-            const xx = x + dx, zz = z + dz;
-            if (xx < 0 || xx >= N || zz < 0 || zz >= N) continue;
-            s += m[zz * N + xx]; n++;
-          }
-          out[z * N + x] = s / n;
-        }
-        maps[bi] = out;
-      }
-    }
-    const aoAt = (x, y, z) => {
-      const bi = y < Y1 - 0.06 ? 0 : y < Y2 - 0.06 ? 1 : 2;
-      const ix = Math.max(0, Math.min(N - 1, Math.floor((x - ox) / res)));
-      const iz = Math.max(0, Math.min(N - 1, Math.floor((z - oz) / res)));
-      return 1 - 0.44 * maps[bi][iz * N + ix];
+  canopy(x,z,a,r,h,len,key='wall'){
+    const positions=[];
+    const across=(u,v)=>{
+      const c=Math.cos(a),s=Math.sin(a);
+      return [x+c*u-s*v,heightAt(x,z)+.7+h*Math.sqrt(Math.max(.12,1-(u/r)**2)),z+s*u+c*v];
     };
-    const col = new THREE.Color();
-    for (const name in cell.geo) {
-      if (!AO_BUCKETS.has(name)) continue;
-      for (const geo of cell.geo[name]) {
-        const pos = geo.getAttribute('position');
-        const nor = geo.getAttribute('normal');
-        if (!pos) continue;
-        const colors = new Float32Array(pos.count * 3);
-        for (let i = 0; i < pos.count; i++) {
-          let v = aoAt(pos.getX(i), pos.getY(i), pos.getZ(i));
-          if (nor && nor.getY(i) > 0.7) v = 1 - (1 - v) * 0.5;   // 地板/走道：AO 减半，避免窄环廊发黑
-          if (nor && nor.getY(i) < -0.4) v *= 0.86;              // 底面更暗
-          col.setScalar(v);
-          colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
-        }
-        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    for(const side of [-1,1]){
+      for(let i=0;i<6;i++){
+        const u=side*r*(.33+i*.105),v=side*r*(.33+(i+1)*.105);
+        const p=across(u,-len/2),q=across(v,-len/2),m=across(u,len/2),n=across(v,len/2);
+        positions.push(...p,...q,...n,...p,...n,...m);
       }
     }
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    g.setAttribute('uv',new THREE.Float32BufferAttribute(Array(positions.length/3*2).fill(0),2));g.computeVertexNormals();
+    this.add(key,g);
   }
-
-  // ----------------------------------------------------------
-  // 区块合并渲染
-  // ----------------------------------------------------------
-  matForBucket(name, mats) {
-    if (name.startsWith('sign:')) {
-      const key = name.slice(5);
-      if (!mats['sign_' + key]) {
-        const tex = (texLib.signs && texLib.signs[key]) || null;
-        mats['sign_' + key] = new THREE.MeshBasicMaterial({ map: tex, toneMapped: true, side: THREE.FrontSide });
-      }
-      return mats['sign_' + key];
-    }
-    return mats[name] || null;
-  }
-
-  mergeChunk(chunk) {
-    const mats = materials();
-    const buckets = {};
-    const push = (name, geo) => { (buckets[name] || (buckets[name] = [])).push(geo); };
-    for (const cell of chunk.cells) {
-      for (const name in cell.geo) {
-        for (const geo of cell.geo[name]) push(name, geo);
-      }
-      // 水体
-      for (const v of cell.water) {
-        const w = v.maxX - v.minX, d = v.maxZ - v.minZ;
-        const segX = Math.max(4, Math.min(24, Math.round(w / 1.4)));
-        const segZ = Math.max(4, Math.min(24, Math.round(d / 1.4)));
-        const plane = new THREE.PlaneGeometry(w, d, segX, segZ);
-        plane.rotateX(-Math.PI / 2);
-        plane.translate((v.minX + v.maxX) / 2, v.surface, (v.minZ + v.maxZ) / 2);
-        push('water', plane);
-      }
-      // 装饰发射器 → 静态几何
-      for (const e of cell.emitters) {
-        if (e.type === 'caustic') {
-          const g = new THREE.PlaneGeometry(e.w, e.d);
-          g.rotateX(-Math.PI / 2); g.translate(e.x, e.y, e.z);
-          push('caustic', g);
-        } else if (e.type === 'lightpool') {
-          const g = new THREE.PlaneGeometry(e.w, e.d);
-          g.rotateX(-Math.PI / 2); g.translate(e.x, e.y, e.z);
-          push('lightpool', g);
-        } else if (e.type === 'shaft') {
-          const hgt = Math.max(1, e.yTop - e.target);
-          const g = new THREE.CylinderGeometry(e.w * 0.42, e.w * 0.95, hgt, 14, 1, true);
-          g.translate(e.x, e.target + hgt / 2, e.z);
-          push('shaft', g);
+  terrainMeshes(){
+    const geo=(tris,water)=>{
+      const p=[],color=[],uv=[],depth=[];
+      for(const tri of tris){
+        for(const [x,y,z] of tri){
+          p.push(x,water?SEA:y,z);uv.push(x*.33,z*.33);depth.push(SEA-y);
+          const warm=(Math.sin(x*.115)+1)*.5;
+          const c=new THREE.Color(y<SEA?0x3a8691:0x9aaaa5);
+          c.lerp(new THREE.Color(y<SEA?0x1e4b6c:0x6d879d),warm*.42);
+          c.multiplyScalar(.94+.06*Math.sin(x*.83+z*.64));
+          color.push(c.r,c.g,c.b);
         }
       }
-      for (const g of cell.decals) push('shadow', g);
-      for (const s of cell.signs) {
-        const g = new THREE.PlaneGeometry(s.w, s.h);
-        g.rotateY(s.ry || 0);
-        g.translate(s.x, s.y, s.z);
-        push('sign:' + s.tex, g);
+      const g=new THREE.BufferGeometry();
+      g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));
+      g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+      g.setAttribute('color',new THREE.Float32BufferAttribute(color,3));
+      g.setAttribute('aDepth',new THREE.Float32BufferAttribute(depth,1));
+      if(!water)g.computeVertexNormals();
+      return g;
+    };
+    const tile=materials().tile.clone();
+    tile.color.setHex(0xffffff);tile.vertexColors=true;tile.roughness=.64;
+    this.mats.floor=tile;
+    this.add('floor',geo(terrainTriangles(),false));
+    this.add('water',geo(shoreTriangles(),true));
+  }
+  prewarmSpawn(){
+    if(this.graph)return;
+    const std=(color,roughness=.58,metalness=.18)=>new THREE.MeshStandardMaterial({color,roughness,metalness});
+    const lit=(color,k)=>new THREE.MeshStandardMaterial({color,emissive:color,emissiveIntensity:k,roughness:.44});
+    Object.assign(this.mats,{
+      wall:std(0x667e81,.67),rail:std(0x28404f,.34,.68),accent:std(0x7c4f30,.54,.32),
+      neon:lit(0x59d7d3,1.2), amber:lit(0xffab66,.85), violet:lit(0xc9a7ff,.74),
+      glass:new THREE.MeshStandardMaterial({color:0x826eae,roughness:.23,metalness:.55,opacity:.27,transparent:true,depthWrite:false}),
+      roof:new THREE.MeshStandardMaterial({color:0x365862,roughness:.82,metalness:.19,side:THREE.DoubleSide}),
+      water:materials().water
+    });
+    this.terrainMeshes();
+    for(let i=0;i<OUTLINE.length;i++){
+      const a=OUTLINE[i],b=OUTLINE[(i+1)%OUTLINE.length];
+      const y=heightAt((a[0]+b[0])/2,(a[1]+b[1])/2);
+      this.bar(a,b,y+1.05,.85,9.6,'wall','boundary');
+      this.bar(a,b,y+.24,1.05,.42,'rail');
+      this.bar(a,b,y+1.27,1,.105,'neon');
+      this.bar(a,b,y+4.95,.96,.2,'rail');
+      for(let t=.24;t<.92;t+=.23){
+        const x=a[0]+(b[0]-a[0])*t,z=a[1]+(b[1]-a[1])*t;
+        this.cyl(x,y+1.7,z,.36,.50,6.7,'rail',7);
+        this.cyl(x,y+2.75,z,.38,.38,.1,'neon',9);
       }
     }
-    const group = new THREE.Group();
-    group.name = 'chunk_' + chunk.key;
-    const signMats = this._signMats || (this._signMats = {});
-    for (const cell of chunk.cells) cell.geo = {};
-    for (const name in buckets) {
-      const list = buckets[name];
-      if (!list.length) continue;
-      const merged = mergeGeometries(list, false);
-      for (const g of list) g.dispose();
-      list.length = 0;
-      if (!merged) continue;
-      let mat;
-      if (name.startsWith('sign:')) {
-        mat = this.matForBucket(name, signMats);
-      } else {
-        mat = mats[name];
+    this.arc(-7,-11,7.1,.12,2.36,12,2.75);
+    this.arc(-7,-11,7.1,3.3,4.77,8,2.75);
+    this.arc(16,-19,8.1,.43,2.25,10,3.4);
+    this.arc(16,-19,8.1,3.48,5.03,9,3.4);
+    this.arc(-26,-13,11.4,2.34,3.91,11,2.6,'accent');
+    this.arc(28,-11,10.8,-1.54,.05,10,2.45);
+    for(let i=0;i<5;i++)this.arch(-1.5+i*.75,1-i*2.6,4.1+i*.29,7-i*.18,-.20);
+    for(let i=0;i<4;i++)this.arch(2-i*.57,-36-i*4.7,6.6+i*.39,12.3+i*.26,.14,'rail','violet');
+    for(let i=0;i<5;i++)this.arch(-25+i*1.1,-13-i*2.05,4.3,6.4,.76,'accent','amber');
+    for(let i=0;i<4;i++)this.arch(28-i*.6,-7-i*2.5,4.7,7.4,-.5);
+    this.canopy(-.3,-2.9,-.20,6.4,4.45,8.1,'roof');
+    this.canopy(1,-44,.14,11.8,7.3,12.7,'roof');
+    this.canopy(-23,-17,.76,6.8,4.35,6.4,'roof');
+    this.canopy(27,-10,-.5,7.3,4.60,6.8,'roof');
+    // 锐角导流板、走廊光条及相邻路径的读取标记。
+    const lines=[
+      [[-6,8],[-9,-3],[-17,-8],[-24,-16],[-29,-16],[-24,-24],[-15,-33],[-11,-42]],
+      [[6,8],[9,-7],[19,-3],[27,-3],[35,-8],[31,-18],[29,-24],[19,-31],[12,-37]],
+      [[-7,-30],[-2,-34],[1,-39],[1,-53]],
+    ];
+    lines.forEach((pts,k)=>{for(let j=1;j<pts.length;j++){const [a,b]=[pts[j-1],pts[j]],dx=b[0]-a[0],dz=b[1]-a[1];
+      const n=Math.ceil(Math.hypot(dx,dz)/.85);
+      for(let i=0;i<n;i++){const u=(i+.5)/n,x=a[0]+u*dx,z=a[1]+u*dz;
+        const y=heightAt(x,z);if(y<SEA)continue;
+        this.block(x,y+.025,z,.54,.025,.105,Math.atan2(-dz,dx),['amber','neon','violet'][k],null);
       }
-      if (!mat) continue;
-      merged.computeBoundingSphere();
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.matrixAutoUpdate = false;
-      if (name === 'water') { mesh.renderOrder = 3; mesh.frustumCulled = true; mesh.layers.set(2); }
-      if (name === 'shaft') { mesh.renderOrder = 4; }
-      if (name === 'lightpool' || name === 'caustic' || name === 'shadow') { mesh.renderOrder = 2; }
-      group.add(mesh);
+    }});
+    for(const [x,z] of [[-14,-19],[-21,-1],[21,-16],[36,-21],[-14,-37],[15,-42],[-7,-47],[8,-49]]){
+      const y=heightAt(x,z);
+      this.cyl(x,y+1.6,z,.55,.88,3.2,'rail',10);
+      this.cyl(x,y+.6,z,.72,.76,.25,'wall',12);
+      this.cyl(x,y+2.65,z,.60,.60,.15,'amber',12);
+      this.block(x,y+1.6,z,.95,3.2,.95,Math.PI/4,'rail','column');
+      this.lamp(x,y+2.9,z,0xffc09a,10);
     }
-    this.scene.add(group);
-    chunk.group = group;
-    chunk.built = true;
-    this.stats.builds++;
-    if (this.onChunkBuilt) this.onChunkBuilt(chunk);
+    for (const b of BASINS) this.lamp(b.x,1.5,b.z,0x9fcfeb,16);
+    const graph=new THREE.Group();graph.name='Tidal Archive';this.graph=graph;
+    for(const [key,list] of this.buckets){
+      const normalized=list.map(g=>g.index && key!=='floor' && key!=='water'?g.toNonIndexed():g);
+      const merged=normalized.length===1?normalized[0]:mergeGeometries(normalized);
+      for(const g of new Set([...list,...normalized]))if(g!==merged)g.dispose();
+      if(!merged)throw new Error('Cannot merge '+key);
+      const mesh=new THREE.Mesh(merged,this.mats[key]);
+      if(key==='water'){mesh.layers.set(2);mesh.renderOrder=3;}
+      if(key==='glass')mesh.renderOrder=2;
+      graph.add(mesh);
+    }
+    this.buckets.clear();
+    for(const [num,cn,en,x,z,color] of BOARDS)this.board(num,cn,en,x,z,color);
+    for(const relay of this.relays)this.makeRelay(relay);
+    this.scene.add(graph);
+    this.nav=new NavGrid(this);
+    this.chunks.set('archive',{group:graph});
   }
-
-  unloadChunk(chunk) {
-    if (chunk.group) {
-      this.scene.remove(chunk.group);
-      chunk.group.traverse((o) => { if (o.isMesh && o.geometry) o.geometry.dispose(); });
-      chunk.group = null;
-    }
-    const cellKeys = new Set(chunk.cells.map(c => c.key));
-    this.collision.removeWhere((c) => cellKeys.has(c.owner));
-    this.waterVolumes = this.waterVolumes.filter(v => !cellKeys.has(v.owner));
-    this.stairRamps = this.stairRamps.filter(r => !cellKeys.has(r.owner));
-    this.lamps = this.lamps.filter(l => !cellKeys.has(l.owner));
-    this.emitters = this.emitters.filter(e => !cellKeys.has(e.owner));
-    for (const cell of chunk.cells) {
-      for (const name in cell.geo) for (const g of cell.geo[name]) g.dispose();
-      cell.geo = {};
-      this.cells.delete(cell.key);
-    }
-    chunk.cells = [];
+  prewarm(){this.prewarmSpawn();}
+  unloadChunk(){
+    if(!this.graph)return;
+    this.scene.remove(this.graph);
+    this.graph.traverse(o=>{
+      o.geometry?.dispose();
+      if(o.userData.private){o.material?.map?.dispose();o.material?.dispose();}
+    });
+    for(const [k,m] of Object.entries(this.mats))if(k!=='water')m.dispose();
+    this.graph=null;
   }
-
-  update(px, pz) {
-    const bcx = Math.floor((px + H) / (CELL * CHUNK));
-    const bcz = Math.floor((pz + H) / (CELL * CHUNK));
-    if (bcx !== this.lastChunk.x || bcz !== this.lastChunk.z) {
-      this.lastChunk = { x: bcx, z: bcz };
-      const viewR = this.renderDist;
-      const buildR = viewR + 1;               // 提前 1 个区块构建（视野外就绪，不出现弹入）
-      const keepR = viewR + 1;                // 滞后 1 个区块卸载（来回走动不再反复重建）
-      const inBuild = (dx, dz) => Math.abs(dx) <= buildR && Math.abs(dz) <= buildR;
-      const inKeep = (dx, dz) => Math.abs(dx) <= keepR && Math.abs(dz) <= keepR;
-      // 卸载：超出保留半径才卸载（且绝不卸载玩家所在区块）
-      for (const [k, chunk] of this.chunks) {
-        const dx = chunk.bcx - bcx, dz = chunk.bcz - bcz;
-        if (inKeep(dx, dz)) continue;
-        this.unloadChunk(chunk);
-        this.chunks.delete(k);
+  board(num,cn,en,x,z,color){
+    const c=document.createElement('canvas'); c.width=512;c.height=160;
+    const ctx=c.getContext('2d'),hex='#'+color.toString(16).padStart(6,'0');
+    ctx.fillStyle='#10252e';ctx.fillRect(0,0,512,160);
+    ctx.fillStyle=hex;ctx.fillRect(0,0,10,160);ctx.fillRect(23,111,462,2);
+    ctx.font='bold 65px sans-serif';ctx.fillText(num,23,92);
+    ctx.fillStyle='#e7fbff';ctx.font='bold 46px sans-serif';ctx.fillText(cn,136,75);
+    ctx.fillStyle=hex;ctx.font='bold 22px monospace';ctx.fillText(en,140,103);
+    ctx.font='15px monospace';ctx.fillText('POOLCORE  /  TIDAL ARCHIVE',27,140);
+    const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;
+    const mesh=new THREE.Mesh(new THREE.PlaneGeometry(4.6,1.44),new THREE.MeshBasicMaterial({map:t,side:THREE.DoubleSide}));
+    mesh.position.set(x,heightAt(x,z)+3.35,z);
+    mesh.userData.private=true;this.graph.add(mesh);
+  }
+  makeRelay(r){
+    const grp=new THREE.Group();grp.position.set(r.x,r.y+.36,r.z);
+    const mk=(g,c,y)=>{
+      const mat=new THREE.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.24,metalness:.36,roughness:.38});
+      const m=new THREE.Mesh(g,mat);m.position.y=y;m.userData.private=true;grp.add(m);return m;
+    };
+    mk(new THREE.CylinderGeometry(.50,.68,.68,10),0x233e4d,0);
+    mk(new THREE.TorusGeometry(.47,.08,8,28).rotateX(Math.PI/2),r.color,.34);
+    r.crystal=mk(new THREE.IcosahedronGeometry(.31,1),r.color,.73);
+    r.mesh=grp;this.graph.add(grp);
+    this.collision.addBox(r.x,r.y+.34,r.z,.43,.34,.43,'relay');
+  }
+  setRelay(r,v){r.on=v;const b=this.waterVolumes.find(b=>r.id==='west'?b.kind==='prism':b.kind==='undertow');if(b)b.calm=v;r.crystal.material.emissiveIntensity=v?2.1:.24;}
+  update(x,z){
+    this.visits.add(this.cellKey(Math.round(x/9),Math.round(z/9)));
+    for(const r of this.relays){r.crystal.rotation.y+=.018;r.crystal.position.y=.74+Math.sin(r.crystal.rotation.y*2)*.095;}
+  }
+  cellKey(x,z){return x+','+z;}
+  waterAt(x,z){
+    if(heightAt(x,z)>=SEA)return null;
+    let best=null,d=1.25;
+    for(const b of this.waterVolumes){const k=basinDist(b,x,z);if(k<d){d=k;best=b;}}
+    return best;
+  }
+  liquidAt(x,z){return this.waterAt(x,z);}
+  groundAt(x,z,y,s=.01){return this.collision.groundProbe(x,z,y,s);}
+  ceilingAt(x,z,y,h){return this.collision.ceilingProbe(x,z,y,h);}
+  blocked(x,y,z,r,h){return this.collision.blocked(x,y,z,r,h);}
+  moveAndCollide(p,d,r,h,s,o){return this.collision.moveAndCollide(p,d,r,h,s,o);}
+  raycast(o,d,m){return this.collision.raycast(o,d,m);}
+  terrainRay(o,d,len){
+    const sample=t=>{const x=o.x+d.x*t,z=o.z+d.z*t;return o.y+d.y*t-heightAt(x,z);};
+    if(d.y>=0 && o.y>5)return null;
+    let a=0,prev=sample(0);
+    if(prev<-.02)return null;
+    for(let t=Math.min(.65,len);a<len;t=Math.min(t+.65,len)){
+      const q=sample(t);
+      if(q<=0 && prev>=0){
+        let lo=a,hi=t;
+        for(let i=0;i<8;i++){const m=(lo+hi)/2;if(sample(m)>0)lo=m;else hi=m;}
+        const at=(lo+hi)/2, x=o.x+d.x*at,z=o.z+d.z*at,y=heightAt(x,z);
+        const n=new THREE.Vector3(heightAt(x-.05,z)-heightAt(x+.05,z),.1,heightAt(x,z-.05)-heightAt(x,z+.05)).normalize();
+        return {t:at,point:new THREE.Vector3(x,y,z),normal:n,tag:y<SEA?'pool':'tile',collider:null};
       }
-      const needed = new Set();
-      for (let dx = -buildR; dx <= buildR; dx++)
-        for (let dz = -buildR; dz <= buildR; dz++)
-          if (inBuild(dx, dz)) needed.add(this.chunkKey(bcx + dx, bcz + dz));
-      for (const k of needed) {
-        if (this.chunks.has(k)) continue;
-        const [x, z] = k.split(',').map(Number);
-        const chunk = { key: k, bcx: x, bcz: z, group: null, built: false, cells: [], pending: [] };
-        for (let cx = x * CHUNK; cx < x * CHUNK + CHUNK; cx++)
-          for (let cz = z * CHUNK; cz < z * CHUNK + CHUNK; cz++)
-            chunk.pending.push([cx, cz]);
-        this.chunks.set(k, chunk);
-      }
-      // 重建队列：必须把“只建了一半”的旧区块也放回去。
-      // 之前这里只排新区块，玩家跨区块后未完成的区块会永远没有 group（整片房间消失）。
-      this.buildQueue = [...this.chunks.values()].filter(ch => !ch.built);
-      // 最近的先建
-      this.buildQueue.sort((a, b) => (Math.abs(a.bcx - bcx) + Math.abs(a.bcz - bcz)) - (Math.abs(b.bcx - bcx) + Math.abs(b.bcz - bcz)));
-    }
-    // 预算内构建（积压越多越快补齐）
-    let budget = this.buildBudget;
-    if (this.buildQueue.length > 6) budget = this.buildBudget * 2;
-    if (this.buildQueue.length > 14) budget = this.buildBudget * 4;
-    while (budget > 0 && this.buildQueue.length) {
-      const chunk = this.buildQueue[0];
-      while (budget > 0 && chunk.pending.length) {
-        const [cx, cz] = chunk.pending.shift();
-        const cell = this.ensureCell(cx, cz);
-        chunk.cells.push(cell);
-        budget--;
-      }
-      if (!chunk.pending.length) {
-        if (!chunk.group) this.mergeChunk(chunk);
-        if (chunk.built) this.buildQueue.shift();
-        break;
-      }
-    }
-    this.visits.add(this.cellKey(Math.round(px / CELL), Math.round(pz / CELL)));
-  }
-
-  /** 预热：同步生成以 (cx,cz) 为中心的一圈，用于开局 */
-  warmup(cx, cz) {
-    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) this.ensureCell(cx + dx, cz + dz);
-    const b = this.cellKey(cx, cz);
-    void b;
-  }
-
-  /** 同步预建出生区：只建“玩家所在区块 + 西/北邻居”这一块 2x2。
-   *  - E/S 墙由本格所在区块生成，W/N 墙由西/北邻居生成，2x2 足以围住出生房间
-   *  - 其余区块交给 update() 分帧补齐，避免手机在加载时同步生成 144 个房间而卡死 */
-  prewarmSpawn(px, pz) {
-    const bcx = Math.floor((px + H) / (CELL * CHUNK));
-    const bcz = Math.floor((pz + H) / (CELL * CHUNK));
-    for (let dx = -1; dx <= 0; dx++) {
-      for (let dz = -1; dz <= 0; dz++) {
-        const key = this.chunkKey(bcx + dx, bcz + dz);
-        if (this.chunks.has(key)) continue;
-        const chunk = { key, bcx: bcx + dx, bcz: bcz + dz, group: null, built: false, cells: [], pending: [] };
-        for (let cx = chunk.bcx * CHUNK; cx < chunk.bcx * CHUNK + CHUNK; cx++)
-          for (let cz = chunk.bcz * CHUNK; cz < chunk.bcz * CHUNK + CHUNK; cz++)
-            chunk.cells.push(this.ensureCell(cx, cz));
-        this.mergeChunk(chunk);
-        this.chunks.set(key, chunk);
-      }
-    }
-    // 让第一帧 update() 重新排队其余区块
-    this.lastChunk = { x: Infinity, z: Infinity };
-  }
-
-  /** 同步预建区块（把出生区直接合并好，避免开局透过未建好的墙看到亮雾） */
-  prewarm(px, pz, chunkR = 1) {
-    const bcx = Math.floor((px + H) / (CELL * CHUNK));
-    const bcz = Math.floor((pz + H) / (CELL * CHUNK));
-    for (let dx = -chunkR; dx <= chunkR; dx++) {
-      for (let dz = -chunkR; dz <= chunkR; dz++) {
-        const key = this.chunkKey(bcx + dx, bcz + dz);
-        if (this.chunks.has(key)) continue;
-        const chunk = { key, bcx: bcx + dx, bcz: bcz + dz, group: null, built: false, cells: [], pending: [] };
-        for (let cx = chunk.bcx * CHUNK; cx < chunk.bcx * CHUNK + CHUNK; cx++)
-          for (let cz = chunk.bcz * CHUNK; cz < chunk.bcz * CHUNK + CHUNK; cz++)
-            chunk.cells.push(this.ensureCell(cx, cz));
-        this.mergeChunk(chunk);
-        this.chunks.set(key, chunk);
-      }
-    }
-    this.lastChunk = { x: bcx, z: bcz };
-  }
-
-  // ----------------------------------------------------------
-  // 查询
-  // ----------------------------------------------------------
-  groundAt(x, z, refY, stepUp = 0.01) {
-    return this.collision.groundProbe(x, z, refY, stepUp);
-  }
-  ceilingAt(x, z, refY, headH = 1.8) {
-    return this.collision.ceilingProbe(x, z, refY, headH);
-  }
-  /** 返回水体信息或 null */
-  waterAt(x, z) {
-    for (const v of this.waterVolumes) {
-      if (x >= v.minX && x <= v.maxX && z >= v.minZ && z <= v.maxZ) return v;
+      a=t;prev=q;
     }
     return null;
   }
-  /** 水体表面（考虑脚部位置：只有低于表面才算入水） */
-  liquidAt(x, z) { return this.waterAt(x, z); }
-  raycast(origin, dir, maxDist) { return this.collision.raycast(origin, dir, maxDist); }
-  blocked(x, y, z, r, h) { return this.collision.blocked(x, y, z, r, h); }
-  moveAndCollide(pos, delta, r, h, stepUp, out) { return this.collision.moveAndCollide(pos, delta, r, h, stepUp, out); }
-
-  // ----------------------------------------------------------
-  // 目标点
-  // ----------------------------------------------------------
-  shardPlan(count, seed) {
-    const cands = [];
-    for (let ring = 2; ring <= 9; ring++) {
-      for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
-        if (dx === 0 && dz === 0) continue;
-        cands.push([dx, dz]);
-      }
-    }
-    const out = [];
-    const used = new Set();
-    let i = 0;
-    while (out.length < count && i < cands.length * 3) {
-      const c = cands[Math.floor(hashSeq(i, seed) * cands.length)];
-      i++;
-      const [dx, dz] = c;
-      if (used.has(dx + ',' + dz)) continue;
-      used.add(dx + ',' + dz);
-      const type = cellType(dx, dz, this.seed);
-      const spots = shardSpotsFor(dx, dz, type);
-      if (!spots.length) continue;
-      const sp = spots[Math.floor(hashSeq(i * 7 + 3, seed) * spots.length)];
-      out.push({ cx: dx, cz: dz, spot: sp, index: out.length });
-    }
-    return out;
+  at(x,z,tag='tile'){return {x,z,y:heightAt(x,z),tag};}
+  shardPlan(count,seed){
+    const v=SHARDS.map(([x,z])=>this.at(x,z));
+    // Objective sites fixed so map literacy carries across runs. Shuffle quest pickup order only.
+    return v.slice(0,count).map((spot,index)=>({index,spot,cx:Math.round(spot.x/9),cz:Math.round(spot.z/9)}));
   }
-
-  exitPlan(seed) {
-    for (let ring = 5; ring <= 11; ring++) {
-      const towers = [];
-      for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
-        if (cellType(dx, dz, this.seed) === 'tower') towers.push([dx, dz]);
-      }
-      if (towers.length) {
-        const t = towers[Math.floor(hashSeq(ring * 13, seed) * towers.length)];
-        const spots = shardSpotsFor(t[0], t[1], 'tower');
-        const roof = spots.find(s => s.tag === 'roof') || spots[0];
-        return { cx: t[0], cz: t[1], spot: roof };
-      }
-    }
-    return { cx: 8, cz: 8, spot: { x: 8 * CELL, z: 8 * CELL, y: Y2, tag: 'roof' } };
-  }
-
-  /** 随机可站立点（敌人生成） */
-  randomSpot(rng, px, pz, minR, maxR, nearY) {
-    for (let i = 0; i < 24; i++) {
-      const a = rng() * Math.PI * 2;
-      const r = minR + rng() * (maxR - minR);
-      const x = px + Math.cos(a) * r, z = pz + Math.sin(a) * r;
-      const cx = Math.round(x / CELL), cz = Math.round(z / CELL);
-      if (!this.cells.has(this.cellKey(cx, cz))) continue;
-      const baseY = nearY ?? 0;
-      // 优先选择与目标同层的可站立面（避免刷在无法到达的上层）
-      const g = this.groundAt(x, z, baseY + 1.1, 1.1);
-      if (!g.found) continue;
-      if (Math.abs(g.y - baseY) > 2.4) continue;
-      if (this.blocked(x, g.y, z, 0.45, 1.7)) continue;
-      return { x, y: g.y, z };
+  exitPlan(){return {cx:0,cz:-2,spot:this.at(EXIT.x,EXIT.z,'roof')};}
+  cratePlan(){return CRATES.map(c=>({spot:this.at(c.x,c.z)}));}
+  randomSpot(rng,px,pz,minR,maxR,nearY){
+    for(let i=0;i<38;i++){
+      const a=rng()*TAU,r=minR+rng()*(maxR-minR),x=px+Math.cos(a)*r,z=pz+Math.sin(a)*r;
+      if(!insideBoundary(x,z))continue;
+      const p=this.at(x,z);if(Math.abs(p.y-(nearY??0))>3.6 || this.blocked(x,p.y,z,.77,2.4))continue;
+      return p;
     }
     return null;
   }
 }
-
-function hashSeq(i, seed) {
-  let n = (i * 2654435761 + seed * 2246822519) | 0;
-  n = (n ^ (n >>> 15)) * 2246822519;
-  n = (n ^ (n >>> 13)) >>> 0;
-  return n / 4294967296;
-}
-
-void FLOOR_H; void WATER_Y;

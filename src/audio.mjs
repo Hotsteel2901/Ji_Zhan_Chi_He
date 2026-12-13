@@ -11,6 +11,8 @@ export class AudioSys {
     this.inWater = false;
     this.noiseBuf = null;
     this._last = {};
+    this.buffers=new Map();this.pending=new Map();this.loadErrors=new Set();this.voices=new Set();
+    this.paused=false;this.hidden=false;this.zone='atrium';this.ambiance=null;this.envSerial=0;
   }
 
   init() {
@@ -36,7 +38,8 @@ export class AudioSys {
 
     this.sfx.connect(this.filter);
     this.filter.connect(this.master);
-    this.master.connect(this.comp);
+    this.output=ctx.createGain();this.output.gain.value=1;
+    this.master.connect(this.output);this.output.connect(this.comp);
     this.comp.connect(ctx.destination);
 
     // 简易混响（反馈延迟）
@@ -84,14 +87,77 @@ export class AudioSys {
     waterSrc.start();
 
     this.ready = true;
+    for(const name of ['smg','rifle','shotgun','rail','hit','reload','step','stepwet','splash','waterhit','relay','pulse','warden','heal','shard','ui','spit','dive','pop','pump','hall'])this.loadSample(name).catch(()=>{});
+
   }
 
-  resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); }
+  resume(){if(this.ctx?.state==='suspended' && !this.hidden)this.ctx.resume().catch(()=>{});}
+  setHidden(v){
+    this.hidden=v;if(!this.ready)return;
+    this.output.gain.setTargetAtTime(v?0:1,this._t(),.04);
+    if(v)this.ctx.suspend().catch(()=>{});else this.resume();
+  }
+  setPaused(v){
+    if(this.paused===v)return;
+    this.paused=v;this.applySettings();
+    if(v&&this.ready){
+      for(const voice of this.voices)try{voice.stop(this._t()+.045);}catch{}
+    }
+  }
+  async loadSample(name){
+    if(this.buffers.has(name))return this.buffers.get(name);
+    if(this.pending.has(name))return this.pending.get(name);
+    const task=(async()=>{
+      const uri=new URL('../assets/audio/'+name+'.ogg',import.meta.url);
+      const res=await fetch(uri);
+      if(!res.ok)throw Error('Audio unavailable '+name+' '+res.status);
+      const buf=await this.ctx.decodeAudioData(await res.arrayBuffer());
+      this.loadErrors.delete(name);this.buffers.set(name,buf);return buf;
+    })();
+    this.pending.set(name,task);
+    try{return await task;}catch(e){this.loadErrors.add(name);throw e;}finally{this.pending.delete(name);}
+  }
+  sample(name,volume=.65,o={}){
+    if(!this.ready || this.paused || this.hidden || !this.buffers.has(name) || this.voices.size>=24)return false;
+    const ctx=this.ctx,t=this._t(),node=ctx.createBufferSource(),gain=ctx.createGain();
+    node.buffer=this.buffers.get(name);
+    node.playbackRate.value=o.rate??1;
+    gain.gain.value=volume;
+    node.connect(gain);gain.connect(this.sfx);
+    if(o.reverb)gain.connect(this.reverb);
+    this.voices.add(node);
+    node.onended=()=>{this.voices.delete(node);node.disconnect();gain.disconnect();};
+    node.start(t);
+    return true;
+  }
+  setZone(zone,inWet){
+    if(!this.ready||this.paused)return;
+    const next=zone==='prism'||zone==='undertow'?'pump':'hall';
+    if(next!==this.zoneSample){
+      this.zoneSample=next;
+      const current=this.ambiance,n=++this.envSerial;
+      this.loadSample(next).then(buffer=>{
+        if(n!==this.envSerial)return;
+        const node=this.ctx.createBufferSource(),g=this.ctx.createGain(),t=this._t();
+        node.buffer=buffer;node.loop=true;g.gain.value=0;
+        node.connect(g);g.connect(this.sfx);node.start();
+        node.onended=()=>{node.disconnect();g.disconnect();};
+        this.ambiance={node,g};
+        if(current){current.g.gain.setTargetAtTime(0,t,.26);current.node.stop(t+1.6);}
+      }).catch(()=>{if(n===this.envSerial)this.zoneSample='';});
+    }
+    if(this.ambiance)this.ambiance.g.gain.setTargetAtTime(this.underwater?.19:inWet?.28:.16,this._t(),.22);
+    this.zone=zone;
+  }
+
 
   applySettings() {
     if (!this.ready) return;
-    this.master.gain.value = (this.settings.volMaster ?? 80) / 100;
-    this.sfx.gain.value = (this.settings.volSfx ?? 85) / 100;
+    this.master.gain.setTargetAtTime((this.settings.volMaster ?? 80)/100,this._t(),.045);
+    this.sfx.gain.setTargetAtTime(this.paused?0:(this.settings.volSfx ?? 85)/100,this._t(),.055);
+    if(this.hum)this.hum.gain.setTargetAtTime(this.paused?0:.035,this._t(),.08);
+    if(this.waterGain&&this.paused)this.waterGain.gain.setTargetAtTime(0,this._t(),.1);
+    if(this.reverb)this.reverb.gain.setTargetAtTime(this.paused?0:.14,this._t(),.06);
   }
 
   setUnderwater(on) { this.underwater = on; }
@@ -117,7 +183,7 @@ export class AudioSys {
   // ---------- 基础发声 ----------
   _t() { return this.ctx.currentTime; }
   tone(freq, dur, gain, type = 'sine', o = {}) {
-    if (!this.ready) return;
+    if (!this.ready || this.paused || this.hidden || this.voices.size>=24) return;
     const ctx = this.ctx, t = this._t();
     const osc = ctx.createOscillator();
     osc.type = type;
@@ -130,10 +196,11 @@ export class AudioSys {
     osc.connect(g);
     if (o.reverb) g.connect(this.reverb);
     g.connect(this.sfx);
+    this.voices.add(osc);osc.onended=()=>{this.voices.delete(osc);osc.disconnect();g.disconnect();};
     osc.start(t); osc.stop(t + dur + 0.02);
   }
   noise(dur, gain, o = {}) {
-    if (!this.ready) return;
+    if (!this.ready || this.paused || this.hidden || this.voices.size>=24) return;
     const ctx = this.ctx, t = this._t();
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuf;
@@ -150,6 +217,7 @@ export class AudioSys {
     src.connect(f); f.connect(g);
     if (o.reverb) g.connect(this.reverb);
     g.connect(this.sfx);
+    this.voices.add(src);src.onended=()=>{this.voices.delete(src);src.disconnect();f.disconnect();g.disconnect();};
     src.start(t, Math.random() * 1.2); src.stop(t + dur + 0.03);
   }
   throttle(key, ms) {
@@ -161,6 +229,7 @@ export class AudioSys {
 
   // ---------- 游戏音效 ----------
   gunshot(kind = 'smg') {
+    if(this.sample(kind,kind==='rail'?.82:.76,{reverb:true,rate:.97+Math.random()*.06}))return;
     if (kind === 'rail') {
       this.noise(0.5, 0.7, { freq: 900, to: 120, q: 0.7, rate: 0.65, reverb: true });
       this.tone(58, 0.55, 0.55, 'square', { to: 28 });
@@ -184,6 +253,7 @@ export class AudioSys {
   }
   dryFire() { this.tone(2100, 0.035, 0.12, 'square'); }
   reloadStep(i) {
+    if(this.sample('reload',.36,{rate:.85+(i%4)*.09}))return;
     const f = [1300, 900, 1500, 700][i % 4];
     this.noise(0.05, 0.16, { freq: f, q: 2.5 });
     this.tone(300 + i * 60, 0.04, 0.07, 'triangle');
@@ -191,6 +261,7 @@ export class AudioSys {
   reloadDone() { this.noise(0.07, 0.2, { freq: 1000, q: 2 }); this.tone(520, 0.07, 0.12, 'triangle'); }
   step(surface = 'tile') {
     if (!this.throttle('step', 120)) return;
+    if(this.sample(surface==='water'?'stepwet':'step',.41,{rate:.91+Math.random()*.18}))return;
     if (surface === 'water') this.noise(0.16, 0.24, { freq: 1500, to: 500, q: 0.7 });
     else this.noise(0.07, 0.12, { freq: 500 + Math.random() * 260, q: 1.4 });
   }
@@ -202,19 +273,21 @@ export class AudioSys {
   wallJump() { this.noise(0.08, 0.2, { freq: 1200, q: 1.5 }); this.tone(360, 0.09, 0.14, 'triangle', { to: 500 }); }
   vault() { this.noise(0.1, 0.14, { freq: 700, q: 1.2 }); }
   splash(power = 1) {
+    if(!this.throttle('splash',120))return;
+    if(this.sample('splash',Math.min(.8,.35*power),{rate:.96+Math.random()*.08,reverb:true}))return;
     this.noise(0.34 * power, 0.3 * power, { freq: 1400, to: 400, q: 0.6, attack: 0.004 });
     this.tone(180, 0.2, 0.07 * power, 'sine', { to: 90 });
     this.noise(0.5, 0.08 * power, { freq: 800, to: 200, q: 0.5, attack: 0.05, reverb: true });
   }
-  waterHit(power = 1) { this.noise(0.13, 0.22 * power, { freq: 2600, to: 700, q: 0.8 }); }
+  waterHit(power = 1) { if(this.sample('waterhit',0.42,{reverb:false}))return; this.noise(0.13, 0.22 * power, { freq: 2600, to: 700, q: 0.8 }); }
   swim() { if (this.throttle('swim', 500)) this.noise(0.24, 0.1, { freq: 600, to: 250, q: 0.6 }); }
-  dive() { this.noise(0.6, 0.3, { freq: 900, to: 180, q: 0.5, attack: 0.01 }); }
+  dive() { if(this.sample('dive',0.55,{reverb:false}))return; this.noise(0.6, 0.3, { freq: 900, to: 180, q: 0.5, attack: 0.01 }); }
   hurt() {
     this.tone(88, 0.22, 0.28, 'square', { to: 60 });
     this.noise(0.2, 0.16, { freq: 260, q: 0.9 });
   }
-  heal() { this.tone(660, 0.16, 0.1, 'sine', { to: 880 }); this.tone(990, 0.2, 0.08, 'sine', { attack: 0.06 }); }
-  hitmark(head) {
+  heal() { if(this.sample('heal',0.51,{reverb:false}))return; this.tone(660, 0.16, 0.1, 'sine', { to: 880 }); this.tone(990, 0.2, 0.08, 'sine', { attack: 0.06 }); }
+  hitmark(head) { if(this.sample('hit',0.41,{reverb:false}))return;
     if (head) { this.tone(1200, 0.05, 0.14, 'triangle'); this.tone(1800, 0.06, 0.1, 'sine'); }
     else this.tone(760, 0.045, 0.12, 'triangle');
   }
@@ -225,13 +298,13 @@ export class AudioSys {
     this.noise(0.45, 0.07, { freq: 400, to: 150, q: 0.6, attack: 0.06 });
   }
   enemyHit() { this.noise(0.08, 0.16, { freq: 1200, q: 1.2 }); this.tone(220, 0.07, 0.1, 'square', { to: 140 }); }
-  enemyDeath() { this.tone(200, 0.5, 0.2, 'sawtooth', { to: 55, attack: 0.01, reverb: true }); this.noise(0.45, 0.16, { freq: 500, to: 120, q: 0.6 }); }
-  spit() { this.noise(0.16, 0.2, { freq: 1600, to: 400, q: 0.8 }); this.tone(420, 0.12, 0.09, 'sawtooth', { to: 180 }); }
+  enemyDeath() { if(this.sample('pop',0.58,{reverb:false}))return; this.tone(200, 0.5, 0.2, 'sawtooth', { to: 55, attack: 0.01, reverb: true }); this.noise(0.45, 0.16, { freq: 500, to: 120, q: 0.6 }); }
+  spit() { if(this.sample('spit',0.45,{reverb:false}))return; this.noise(0.16, 0.2, { freq: 1600, to: 400, q: 0.8 }); this.tone(420, 0.12, 0.09, 'sawtooth', { to: 180 }); }
   pickup(kind) {
     if (kind === 'health') { this.tone(620, 0.14, 0.1); this.tone(930, 0.18, 0.1, 'sine', { attack: 0.05 }); }
     else { this.tone(440, 0.1, 0.1, 'triangle'); this.tone(660, 0.12, 0.09, 'triangle', { attack: 0.04 }); }
   }
-  shard() {
+  shard() { if(this.sample('shard',0.62,{reverb:false}))return;
     this.tone(880, 0.22, 0.1, 'sine', { to: 1320 });
     this.tone(1320, 0.3, 0.08, 'sine', { attack: 0.06 });
     this.noise(0.3, 0.05, { freq: 3200, q: 2, attack: 0.02 });
@@ -241,7 +314,7 @@ export class AudioSys {
     this.tone(1040, 0.6, 0.08, 'sine', { attack: 0.1, reverb: true });
   }
   alarm() { this.tone(680, 0.3, 0.1, 'square', { to: 620 }); setTimeout(() => this.tone(680, 0.3, 0.1, 'square', { to: 620, attack: 0.02 }), 380); }
-  ui(kind = 'click') {
+  ui(kind = 'click') { if(this.sample('ui',0.31,{reverb:false}))return;
     if (kind === 'hover') this.tone(1200, 0.025, 0.03, 'sine');
     else this.tone(760, 0.05, 0.06, 'triangle', { to: 980 });
   }
@@ -253,7 +326,7 @@ export class AudioSys {
   slowmo(on) { if (on) this.tone(420, 0.8, 0.1, 'sine', { to: 120, attack: 0.06, reverb: true }); }
 
   // ---------- 新系统音效 ----------
-  echoPulse() {
+  echoPulse() { if(this.sample('pulse',0.67,{reverb:true}))return;
     this.tone(90, 0.5, 0.4, 'sine', { to: 40, attack: 0.005 });
     this.tone(320, 0.35, 0.12, 'triangle', { to: 900, attack: 0.004, reverb: true });
     this.noise(0.55, 0.22, { freq: 500, to: 4200, q: 0.8, attack: 0.003, reverb: true });
@@ -277,12 +350,12 @@ export class AudioSys {
     setTimeout(() => this.tone(784, 0.3, 0.08, 'sine', { attack: 0.02, reverb: true }), 110);
     setTimeout(() => this.tone(1046, 0.5, 0.06, 'sine', { attack: 0.04, reverb: true }), 220);
   }
-  bossRoar() {
+  bossRoar() { if(this.sample('warden',0.66,{reverb:true}))return;
     this.tone(64, 1.5, 0.35, 'sawtooth', { to: 38, attack: 0.12, reverb: true });
     this.tone(96, 1.2, 0.2, 'square', { to: 52, attack: 0.08, reverb: true });
     this.noise(1.4, 0.16, { freq: 380, to: 90, q: 0.6, attack: 0.12, reverb: true });
   }
-  bossSlam() {
+  bossSlam() { if(this.sample('warden',0.69,{reverb:true}))return;
     this.tone(55, 0.7, 0.5, 'sine', { to: 26, attack: 0.004 });
     this.noise(0.55, 0.34, { freq: 420, to: 90, q: 0.6, attack: 0.004, reverb: true });
     this.noise(0.9, 0.12, { freq: 1200, to: 200, q: 0.5, attack: 0.04, reverb: true });

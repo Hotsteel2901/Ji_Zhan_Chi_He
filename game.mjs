@@ -21,6 +21,7 @@ import {
 } from './src/config.mjs';
 import { clamp, damp, mulberry32, hashStr } from './src/util.mjs';
 import { World } from './src/world/world.mjs';
+import { airStep, relayProgress, tideBonus } from './src/world/tide.mjs';
 import { materials } from './src/world/build.mjs';
 import { WaterSystem } from './src/water.mjs';
 import { FX } from './src/fx.mjs';
@@ -82,7 +83,7 @@ const scene = new THREE.Scene();
   tex.colorSpace = THREE.SRGBColorSpace;
   scene.environment = tex;
 })();
-const SKY_COLOR = 0x8fb3bd;
+const SKY_COLOR = 0x456779;
 const UW_COLOR = 0x0d4256;
 scene.background = new THREE.Color(SKY_COLOR);
 scene.fog = new THREE.FogExp2(SKY_COLOR, 0.018);
@@ -197,7 +198,7 @@ const audio = new AudioSys(settings);
 const ui = new UI(settings, {
   onStart: () => startRun(false),
   onContinue: () => startRun(true),
-  onResume: () => { if (IS_TOUCH) resumeGame(); else requestLock(); },
+  onResume: () => resumeGame(),
   onRestart: () => restartRun(),
   onQuit: () => quitToTitle(),
   onJournalClose: () => closeJournal(),
@@ -234,6 +235,7 @@ fx.quality = settings.particles;
 water.audio = audio;
 weapons.player = player;
 weapons.enemies = enemies;
+weapons.onShot = () => enemies.hear(player.pos,25);
 weapons.onAmmoChange = () => ui.updateHUD(game, 0);
 weapons.onLookDelta = (dp, dy) => { look.pitch += dp; look.yaw += dy; look.pitch = clamp(look.pitch, -1.53, 1.53); };
 weapons.onHitmark = (head, kill) => { ui.hitmark(head, kill); };
@@ -264,14 +266,15 @@ const game = {
 const QUEST_MAIN = [
   { id: 'shards4', title: '回声初响', desc: '在池核中收集 4 枚回声碎片', target: 4, get: () => game.collected.size },
   { id: 'shards8', title: '深水回响', desc: '继续深入，收集 8 枚回声碎片', target: 8, get: () => game.collected.size },
-  { id: 'shards12', title: '信标共鸣', desc: '集齐 12 枚碎片，点亮塔顶信标', target: 12, get: () => game.collected.size },
+  { id: 'shards12', title: '信标共鸣', desc: '集齐 12 枚碎片，点亮穹顶信标', target: 12, get: () => game.collected.size },
   { id: 'warden', title: '守潮者', desc: '击碎封锁信标的守潮者', target: 1, get: () => game.bossDefeated ? 1 : 0 },
-  { id: 'escape', title: '离开池核', desc: '进入塔顶信标，逃出激战池核', target: 1, get: () => game.state === 'win' ? 1 : 0 },
+  { id: 'escape', title: '离开池核', desc: '进入穹顶信标，逃出激战池核', target: 1, get: () => game.state === 'win' ? 1 : 0 },
 ];
 
 const QUEST_SIDE = [
   { id: 'kills', title: '清剿溺影', desc: '击杀 20 只溺影', target: 20, get: () => game.kills, reward: () => { weapons.addAmmoAll(45); ui.toast('支线完成 · 全武器弹药 +45', 'good'); } },
-  { id: 'rooms', title: '测绘池核', desc: '探索 14 个房间', target: 14, get: () => world.visits.size, reward: () => { player.heal(30); ui.toast('支线完成 · 生命 +30', 'good'); } },
+  { id: 'rooms', title: '测绘池核', desc: '踏查 14 个测绘区', target: 14, get: () => world.visits.size, reward: () => { player.heal(30); ui.toast('支线完成 · 生命 +30', 'good'); } },
+  { id: 'relays', title: '双站复位', desc: '校准两座潮汐站', target: 2, get: () => world.relays.filter(r=>r.on).length, reward: () => ui.toast('双站已连接 · 守潮者活力下降 28%', 'good') },
   { id: 'crates', title: '搜刮补给', desc: '打开 2 个武器补给箱', target: 2, get: () => game.quest.crates, reward: () => { player.echo = Math.min(player.echoMax, player.echo + 1); ui.toast('支线完成 · 回声能量 +1', 'good'); } },
   { id: 'pulses', title: '释放回声', desc: '使用 3 次回声脉冲', target: 3, get: () => game.quest.pulses, reward: () => { weapons.addAmmoAll(30); ui.toast('支线完成 · 弹药 +30', 'good'); } },
 ];
@@ -295,15 +298,15 @@ let mouseFire = false;
 const touch = {
   stickId: null, lookId: null, lastX: 0, lastY: 0,
   fwd: 0, strafe: 0, sprint: false,
-  fire: false, up: false, down: false,
+  fire: false, up: false, down: false, interact:false,
 };
 
 function bindInput() {
   addEventListener('keydown', (e) => {
-    if (e.code === 'Space') e.preventDefault();
+    if (e.code === 'Space' && isPlaying()) e.preventDefault();
     if (e.repeat) { keys.add(e.code); return; }
     keys.add(e.code);
-    if (e.code === 'Space') player.tryJumpBuffered();
+    if (e.code === 'Space' && isPlaying()) player.tryJumpBuffered();
     if (e.code === 'KeyR' && isPlaying()) weapons.startReload();
     if (e.code === 'KeyQ' && isPlaying()) weapons.nextWeapon(-1);
     if (e.code === 'Digit1') weapons.switchTo(GUN_ORDER[0]);
@@ -326,17 +329,11 @@ function bindInput() {
     if (e.code === 'Escape') {
       if (game.state === 'journal') closeJournal();
       else if (ui.currentScreen === 'settings') ui.showScreen(game.state === 'paused' ? 'pause' : 'title');
-      else if (IS_TOUCH && game.state === 'playing') pauseGame();
+      else if (game.state === 'playing') pauseGame();
     }
   });
   addEventListener('keyup', (e) => keys.delete(e.code));
-  addEventListener('blur', () => {
-    keys.clear();
-    mouseFire = false; input.fire = input.aim = false;
-    touch.fire = touch.up = touch.down = false;
-    touch.fwd = touch.strafe = 0; touch.sprint = false;
-    touch.stickId = touch.lookId = null;
-  });
+  addEventListener('blur', () => {keys.clear();mouseFire=false;input.fire=input.aim=false;resetTouchControls();if(isPlaying())pauseGame();});
 
   const canvas = renderer.domElement;
   canvas.addEventListener('mousedown', (e) => {
@@ -364,12 +361,28 @@ function bindInput() {
   if (!IS_TOUCH) document.addEventListener('pointerlockchange', () => {
     pointerLocked = document.pointerLockElement === canvas;
     if (pointerLocked) {
-      if (game.state === 'paused') resumeGame();
+      if (game.state === 'paused' && ui.currentScreen==='pause') resumeGame();
     } else if (game.state === 'playing') {
       pauseGame();
     }
   });
-  addEventListener('visibilitychange', () => { if (document.hidden && game.state === 'playing') pauseGame(); });
+  document.addEventListener('visibilitychange', () => {
+    if(document.hidden){if(isPlaying())pauseGame(); audio.setHidden(true);}
+    else audio.setHidden(false);
+  });
+  addEventListener('popstate',()=>{
+    if(IS_TOUCH){if(game.state==='journal')closeJournal();else if(isPlaying())pauseGame();}
+  });
+  const enableAudio=()=>{
+    if(!audio.ready)audio.init();
+    audio.resume();
+    bgm.start(audio);
+    if(game.state==='title'||game.state==='boot')bgm.scene('menu');
+  };
+  document.getElementById('btnMusicMute').addEventListener('click',()=>{enableAudio();bgm.toggle();updateMusicLabel();});
+  addEventListener('pointerdown',enableAudio,{capture:true,once:true});
+  addEventListener('keydown',enableAudio,{capture:true,once:true});
+
 }
 
 let aimHeld = false;
@@ -395,7 +408,7 @@ function setTouchUIVisible(show) {
 function resetTouchControls() {
   touch.fwd = touch.strafe = 0;
   touch.sprint = false;
-  touch.fire = touch.up = touch.down = false;
+  touch.fire = touch.up = touch.down = touch.interact = false;
   touch.stickId = touch.lookId = null;
   if (touchKnobEl) touchKnobEl.style.transform = '';
   if (touchUIEl) {
@@ -445,6 +458,7 @@ function bindTouchControls() {
   const pauseEl = document.getElementById('touchPause');
   const fullEl = document.getElementById('touchFullscreen');
   const journalEl = document.getElementById('touchJournal');
+  const relayEl = document.getElementById('touchInteract');
   if (!lookEl || !touchStickEl) return;
 
   // ---- 视角拖动 ----
@@ -481,8 +495,9 @@ function bindTouchControls() {
     const k = len > 0 ? Math.min(1, len / stickR) : 0;
     const nx = len > 0 ? dx / len * k : 0;
     const ny = len > 0 ? dy / len * k : 0;
-    touch.fwd = -ny;
-    touch.strafe = nx;
+    const mag=k<.12?0:(k-.12)/.88/k;
+    touch.fwd = -ny*mag;
+    touch.strafe = nx*mag;
     touch.sprint = k > 0.84;
     touchKnobEl.style.transform = `translate(${nx * stickR}px, ${ny * stickR}px)`;
   };
@@ -515,16 +530,18 @@ function bindTouchControls() {
   // ---- 动作按钮 ----
   const bindHold = (el, onDown, onUp) => {
     if (!el) return;
+    let active=null;
     el.addEventListener('pointerdown', (e) => {
-      if (!isPlaying()) return;
-      e.preventDefault(); e.stopPropagation();
+      if(active!==null && !el.hasPointerCapture(active))active=null;
+      if (!isPlaying() || active!==null) return;
+      active=e.pointerId;e.preventDefault(); e.stopPropagation();
       el.classList.add('on');
       try { el.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      onDown && onDown();
+      onDown?.();
     });
     const release = (e) => {
-      el.classList.remove('on');
-      onUp && onUp();
+      if(e.pointerId!==active)return;
+      active=null;el.classList.remove('on');onUp?.();
     };
     el.addEventListener('pointerup', release);
     el.addEventListener('pointercancel', release);
@@ -543,6 +560,7 @@ function bindTouchControls() {
 
   bindHold(fireEl, () => { touch.fire = true; weapons.fire(); }, () => { touch.fire = false; });
   bindHold(jumpEl, () => { touch.up = true; player.tryJumpBuffered(); }, () => { touch.up = false; });
+  bindHold(relayEl,()=>{touch.interact=true;},()=>{touch.interact=false;});
   bindHold(diveEl, () => { touch.down = true; }, () => { touch.down = false; });
 
   bindTap(reloadEl, () => weapons.startReload());
@@ -619,9 +637,8 @@ function readInput() {
 function requestLock() {
   // 移动端没有 Pointer Lock：直接进入游戏，由屏幕控件接管输入
   if (IS_TOUCH) return;
-  const canvas = renderer.domElement;
-  const p = canvas.requestPointerLock();
-  if (p && p.catch) p.catch(() => {});
+  const canvas=renderer.domElement;
+  try{canvas.requestPointerLock?.()?.catch?.(()=>{});}catch{}
 }
 
 // ============================================================
@@ -651,19 +668,23 @@ function setupWorld(seed) {
   player.hp = 100;
   player.dead = false;
   player.fallPeak = player.pos.y;
-  const g = world.groundAt(0, 0, 2, 1.5);
+  const g = world.groundAt(0, 2, 2, 1.5);
   if (g.found) player.pos.y = g.y + 0.02;
 
-  buildShards();
-  buildExit();
-  buildWeaponCrates();
 }
 
+function releaseGroup(group) {
+  scene.remove(group);
+  const g=new Set(),m=new Set();
+  group.traverse(o=>{if(o.geometry)g.add(o.geometry);if(o.material)m.add(o.material);});
+  for(const x of g)x.dispose();
+  for(const x of m)x.dispose();
+}
 function teardownWorld() {
   for (const [, chunk] of world.chunks) world.unloadChunk(chunk);
-  for (const s of game.shards) scene.remove(s.group);
-  if (game.exitMesh) scene.remove(game.exitMesh);
-  for (const p of game.pickups) scene.remove(p.group);
+  for (const s of game.shards) releaseGroup(s.group);
+  if (game.exitMesh) releaseGroup(game.exitMesh);
+  for (const p of game.pickups) releaseGroup(p.group);
   game.shards = [];
   game.pickups = [];
   game.exitMesh = null;
@@ -678,7 +699,7 @@ function teardownWorld() {
 // 碎片
 // ------------------------------------------------------------
 function buildShards() {
-  for (const s of game.shards) scene.remove(s.group);
+  for (const s of game.shards) releaseGroup(s.group);
   game.shards = [];
   const plan = world.shardPlan(SHARD_COUNT, hashStr('shards' + world.seed));
   const rand = mulberry32(world.seed ^ 0x5eed);
@@ -785,7 +806,7 @@ const shardGlow = (() => {
 // 出口
 // ------------------------------------------------------------
 function buildExit() {
-  if (game.exitMesh) { scene.remove(game.exitMesh); game.exitMesh = null; }
+  if (game.exitMesh) { releaseGroup(game.exitMesh); game.exitMesh = null; }
   const plan = world.exitPlan(hashStr('exit' + world.seed));
   game.exitPos = new THREE.Vector3(plan.spot.x, plan.spot.y, plan.spot.z);
   const g = new THREE.Group();
@@ -831,16 +852,15 @@ const exitGlow = (() => {
 // 武器箱 / 掉落
 // ------------------------------------------------------------
 function buildWeaponCrates() {
-  const planRifle = world.shardPlan(3, hashStr('crate-rifle' + world.seed));
-  const planShot = world.shardPlan(3, hashStr('crate-shot' + world.seed));
+  const plan=world.cratePlan();
   const place = (entry, kind) => {
     const vol = world.waterAt(entry.spot.x, entry.spot.z);
     let y = entry.spot.y;
     if (vol && y < vol.surface) y = vol.surface + 0.1;
     spawnPickup(kind, new THREE.Vector3(entry.spot.x, y + 0.45, entry.spot.z), true);
   };
-  place(planRifle[1] || planRifle[0], 'rifle');
-  place(planShot[2] || planShot[0], 'shotgun');
+  place(plan[0], 'rifle');
+  place(plan[1], 'shotgun');
 }
 
 const pickupGlowTex = (() => {
@@ -925,7 +945,7 @@ enemies.onBossSlam = (e, radius) => {
   shake += 0.95;
   fx.burst(e.pos.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xffcf7a, 26, 5.5, 0.7, 0.08, { grav: 6, up: 0.4 });
   const d = Math.hypot(player.pos.x - e.pos.x, player.pos.z - e.pos.z);
-  if (d < radius && Math.abs(player.pos.y - e.pos.y) < 4.5) {
+  if (d < radius && Math.abs(player.pos.y - e.pos.y) < 3.0 && enemies.visible(e.pos,player.pos)) {
     hurtFrom(e.def.damage * 1.4, e.pos);
   }
 };
@@ -1046,6 +1066,7 @@ function useEchoPulse() {
   player.echo--;
   player.echoCd = ECHO_COOLDOWN;
   game.quest.pulses++;
+  enemies.hear(player.pos,34);
   const origin = player.pos.clone();
   const radius = ECHO_PULSE_RADIUS;
   const base = ECHO_PULSE_DAMAGE * (1 + 0.2 * (game.shardCounts.void || 0));
@@ -1056,7 +1077,7 @@ function useEchoPulse() {
     const dx = e.pos.x - origin.x, dz = e.pos.z - origin.z;
     const dy = e.pos.y - origin.y;
     const d = Math.hypot(dx, dz);
-    if (d > radius || Math.abs(dy) > 6.5) continue;
+    if (d > radius || Math.abs(dy) > 6.5 || !enemies.visible(origin,e.pos)) continue;
     dir.set(dx, 0, dz).normalize();
     e.vel.x += dir.x * 8.5;
     e.vel.z += dir.z * 8.5;
@@ -1071,7 +1092,9 @@ function useEchoPulse() {
   audio.echoPulse();
   shake += 0.32;
   ui.flashEcho();
-  if (hit === 0) ui.toast('回声脉冲 · 范围内没有目标', '');
+  const tuned=world.relays.find(r=>!r.on && Math.hypot(r.x-origin.x,r.z-origin.z)<4.4 && Math.abs(r.y-origin.y)<2 && enemies.visible(origin,r));
+  if(tuned) tuneRelay(tuned);
+  if (hit === 0 && !tuned) ui.toast('回声脉冲 · 范围内没有目标', '');
 }
 
 function spawnPulseRing(pos, radius, color = 0x9fe8ff, dur = 0.9, delay = 0) {
@@ -1140,8 +1163,8 @@ function spawnBossAtExit() {
   if (!game.exitPos || game.bossSpawned) return;
   game.bossSpawned = true;
   setExitState('sealed');
-  let spot = null;
-  for (let i = 0; i < 12; i++) {
+  let spot = world.bossSpot;
+  for (let i = 0; !spot && i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     const x = game.exitPos.x + Math.cos(a) * 4.2;
     const z = game.exitPos.z + Math.sin(a) * 4.2;
@@ -1154,6 +1177,8 @@ function spawnBossAtExit() {
   if (!spot) spot = { x: game.exitPos.x + 3, y: game.exitPos.y, z: game.exitPos.z };
   const e = enemies.spawn('warden', spot.x, spot.y + 0.06, spot.z);
   game.boss = e;
+  const penalty=tideBonus(world.relays.filter(r=>r.on).length);
+  e.hp*=penalty; e.maxHp*=penalty;
   audio.bossRoar();
   ui.banner('守潮者 · 潮母苏醒', 3.4);
   ui.toast('它封锁了信标 —— 击败它才能离开', 'warn');
@@ -1169,7 +1194,7 @@ function onBossDeath(e) {
   audio.bossDeath();
   setTimeout(() => audio.portalOpen(), 650);
   setExitState('open');
-  ui.setExitHint('出口信标已点亮 —— 前往塔顶信标');
+  ui.setExitHint('出口信标已点亮 —— 前往穹顶信标');
   ui.banner('守潮者已沉没 · 信标解锁', 4.0);
   ui.toast('进入金色信标，离开激战池核', 'good');
   shake += 1.2;
@@ -1232,7 +1257,7 @@ function refreshObjective() {
   if (side) ui.setSideQuest('支线 · ' + side.title + ' ' + Math.min(side.target, side.get()) + '/' + side.target);
   else ui.setSideQuest('支线全部完成');
   if (game.exitActive) {
-    ui.setExitHint(game.exitUnlocked ? '出口信标已点亮 —— 前往塔顶信标' : '信标被守潮者封锁 —— 击败它');
+    ui.setExitHint(game.exitUnlocked ? '出口信标已点亮 —— 前往穹顶信标' : '信标被守潮者封锁 —— 击败它');
   }
 }
 
@@ -1281,10 +1306,10 @@ function openJournal() {
   if (document.pointerLockElement) document.exitPointerLock();
   keys.clear(); input.fire = false; input.aim = false; aimHeld = false;
   bgm.setPaused(true);
+  audio.ui('click');audio.setPaused(true);
   ui.renderJournal(buildJournalData());
   ui.showScreen('journal');
   setTouchUIVisible(false);
-  audio.ui('click');
 }
 
 function closeJournal() {
@@ -1292,6 +1317,7 @@ function closeJournal() {
   game.state = 'playing';
   ui.showScreen('none');
   setTouchUIVisible(true);
+  audio.resume(); audio.setPaused(false);
   bgm.setPaused(false);
   requestLock();
   audio.ui('click');
@@ -1305,7 +1331,7 @@ function toggleJournal() {
 // ============================================================
 //  生成 / 更新
 // ============================================================
-const spawnRng = mulberry32(0x1234abcd);
+let spawnRng = mulberry32(0x1234abcd);
 
 function updateSpawns(dt) {
   const grace = game.time > 8;
@@ -1330,10 +1356,13 @@ function updateSpawns(dt) {
     });
     if (vols.length) {
       const v = vols[Math.floor(spawnRng() * vols.length)];
-      const x = v.minX + spawnRng() * (v.maxX - v.minX);
-      const z = v.minZ + spawnRng() * (v.maxZ - v.minZ);
-      enemies.spawn(type, x, 0, z, { emerge: true });
-      return;
+      for(let i=0;i<8;i++){
+        const x=v.x+(spawnRng()-.5)*Math.min(12,v.w),z=v.z+(spawnRng()-.5)*Math.min(6,v.d);
+        const p=world.at(x,z);
+        if(world.waterAt(x,z)!==v||p.y>v.surface-.6||world.blocked(x,v.surface-.1,z,.76,1.85))continue;
+        if(Math.hypot(x-player.pos.x,z-player.pos.z)<8)continue;
+        enemies.spawn(type,x,p.y,z,{emerge:true});return;
+      }
     }
   }
   const spot = world.randomSpot(spawnRng, player.pos.x, player.pos.z, 13, 30, player.pos.y);
@@ -1412,7 +1441,7 @@ function activateExit() {
   audio.chime();
   setExitState('sealed');
   ui.banner('信标共鸣 · 守潮者苏醒', 3.6);
-  ui.toast('塔顶信标被守潮者封锁 —— 击败它', 'warn');
+  ui.toast('穹顶信标被守潮者封锁 —— 击败它', 'warn');
   ui.setExitHint('信标被守潮者封锁 —— 击败它');
   spawnBossAtExit();
 }
@@ -1431,7 +1460,7 @@ function isPlaying() { return game.state === 'playing'; }
 
 function startRun(continueRun) {
   audio.init();
-  audio.resume();
+  audio.resume(); audio.setPaused(false);
   const seedStr = ui.getSeed();
   const seed = seedStr ? hashStr(seedStr) : (game._runSeed || (Date.now() % 100000 | 1));
   if (world.seed !== seed || continueRun === 'fresh') {
@@ -1445,9 +1474,10 @@ function startRun(continueRun) {
   game.state = 'playing';
   ui.showScreen('none');
   setTouchUIVisible(true);
-  if (IS_TOUCH) resetTouchControls();
+  if(IS_TOUCH){resetTouchControls();if(!history.state?.poolcore)history.pushState({poolcore:true},'');}
   ui.setPauseSub(`回声碎片 ${game.collected.size} / ${SHARD_COUNT}`);
-  bgm.start();
+  bgm.start(audio);
+  bgm.scene('explore');
   bgm.setVolume(settings.volMusic / 100);
   bgm.setPaused(false);
   updateMusicLabel();
@@ -1459,12 +1489,19 @@ function startRun(continueRun) {
 function resetRunState() {
   enemies.clear();
   game.time = 0;
+  spawnRng=mulberry32((world.seed||1)^0x2bd4a31f);
   elapsedRun = 0;
   game.kills = 0;
   game.collected = new Set();
   game.slowmoT = 0;
   game.streak = { n: 0, t: -9 };
   deathHandled = false;
+  game.air=1; game.airTick=0; game.relayMeter=0;game.relayTarget=null;
+  world.visits.clear();world.lastDry={x:0,y:0,z:2};
+  for(const r of world.relays)world.setRelay(r,false);
+  player.onGround=false;player.coyote=0;player.jumpBuf=0;player.hurtCd=0;
+  player.inWater=false;player.submerged=false;player.contact.t=0;
+  weapons.resetTransient();
   game.exitActive = false;
   game.exitUnlocked = false;
   game.boss = null;
@@ -1480,7 +1517,7 @@ function resetRunState() {
   game.pulseRings = [];
 
   player.pos.set(0, 0.1, 2.0);
-  const g = world.groundAt(0, 0, 2, 1.5);
+  const g = world.groundAt(0, 2, 2, 1.5);
   if (g.found) player.pos.y = g.y + 0.02;
   player.vel.set(0, 0, 0);
   player.hp = 100;
@@ -1496,7 +1533,7 @@ function resetRunState() {
   look.yaw = 0; look.pitch = 0;
   aimHeld = false;
   mouseFire = false;
-  touch.fire = touch.up = touch.down = false;
+  touch.fire = touch.up = touch.down = touch.interact = false;
   touch.fwd = touch.strafe = 0; touch.sprint = false;
   touch.stickId = touch.lookId = null;
 
@@ -1518,7 +1555,7 @@ function resetRunState() {
   // 重建碎片与出口
   buildShards();
   buildExit();
-  for (const p of game.pickups) scene.remove(p.group);
+  for (const p of game.pickups) releaseGroup(p.group);
   game.pickups = [];
   buildWeaponCrates();
   refreshObjective();
@@ -1531,14 +1568,16 @@ function pauseGame() {
   ui._settingsBack = 'pause';
   ui.showScreen('pause');
   setTouchUIVisible(false);
+  if(document.pointerLockElement)document.exitPointerLock();
   input.fire = false; input.aim = false; mouseFire = false; aimHeld = false;
   keys.clear();
-  bgm.setPaused(true);
+  bgm.setPaused(true); audio.setPaused(true);
 }
 function resumeGame() {
   game.state = 'playing';
   ui.showScreen('none');
   setTouchUIVisible(true);
+  audio.resume(); audio.setPaused(false);
   bgm.setPaused(false);
   requestLock();
 }
@@ -1551,7 +1590,9 @@ function quitToTitle() {
   ui.showScreen('title');
   setTouchUIVisible(false);
   if (document.pointerLockElement) document.exitPointerLock();
-  bgm.stop();
+  audio.setPaused(false);
+  bgm.setPaused(false);
+  bgm.scene('menu');
   updateMusicLabel();
 }
 function gameOver() {
@@ -1562,7 +1603,8 @@ function gameOver() {
   ui.setDeadStats(statsHTML());
   ui.showScreen('dead');
   setTouchUIVisible(false);
-  bgm.setPaused(true);
+  bgm.setPaused(false);
+  bgm.scene('loss');
 }
 function winRun() {
   game.state = 'win';
@@ -1571,7 +1613,8 @@ function winRun() {
   ui.showScreen('win');
   setTouchUIVisible(false);
   audio.chime();
-  bgm.setPaused(true);
+  bgm.setPaused(false);
+  bgm.scene('victory');
 }
 function statsHTML() {
   const m = Math.floor(elapsedRun / 60), s = Math.floor(elapsedRun % 60);
@@ -1579,7 +1622,7 @@ function statsHTML() {
   return `回声碎片 <b>${game.collected.size}/${SHARD_COUNT}</b> · 击杀 <b>${game.kills}</b><br>` +
     `碎片构成 <b>${echoes}</b><br>` +
     (game.bossDefeated ? '守潮者 <b>已沉没</b> · ' : '') +
-    `探索房间 <b>${world.visits.size}</b> · 用时 <b>${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}</b><br>` +
+    `测绘区域 <b>${world.visits.size}</b> · 用时 <b>${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}</b><br>` +
     `种子 <b>${ui.getSeed() || '随机'}</b>`;
 }
 
@@ -1591,7 +1634,7 @@ function applySettings(save = false, key = null, value = null) {
     applyPreset(settings, value);
     ui.refreshAll();
   }
-  const dprCap = IS_TOUCH ? 1.25 : 1.6;
+  const dprCap = IS_TOUCH ? (settings.preset==='low'?1:1.25) : 1.5;
   const pr = Math.min(devicePixelRatio || 1, dprCap) * clamp(settings.resScale, 0.5, 1);
   renderer.setPixelRatio(pr);
   renderer.toneMappingExposure = settings.exposure / 100;
@@ -1616,14 +1659,51 @@ function applySettings(save = false, key = null, value = null) {
 
 function updateMusicLabel() {
   const cur = bgm.current;
+  const mute=document.getElementById('btnMusicMute');
+  mute.setAttribute('aria-pressed',String(bgm._probe().muted));
   ui.setMusicLabel(cur && bgm.playing
     ? `♪ ${cur.name} · ${cur.en} · ${cur.bpm} BPM`
-    : '♪ 五首程序化 D&B · 待机');
+    : '♪ 潮汐档案 · 待机 / 已静音');
 }
 
 // ============================================================
 //  模拟
 // ============================================================
+function tuneRelay(r){
+  if(r.on)return;
+  world.setRelay(r,true);game.relayMeter=0;game.relayTarget=null;
+  player.echo=Math.min(player.echoMax,player.echo+1);
+  player.heal(16);weapons.addAmmoAll(18);
+  const v=world.waterVolumes.find(v=>(r.id==='west'?v.kind==='prism':v.kind==='undertow'));
+  if(v)v.calm=true;
+  if(game.boss&&!game.boss.dying){
+    const before=game.boss.maxHp;
+    game.boss.maxHp=game.boss.def.hp*tideBonus(world.relays.filter(r=>r.on).length);
+    if(Number.isFinite(game.boss.maxHp))game.boss.hp=Math.min(game.boss.maxHp,game.boss.hp*game.boss.maxHp/before);
+  }
+  const p=new THREE.Vector3(r.x,r.y,r.z);
+  spawnPulseRing(p,6,r.color,.85);
+  audio.sample('relay',.8); ui.toast(r.name+'复位 · 水流减缓 / 弹药与回声补给','good');
+}
+const airHud=document.getElementById('airHud'),airFill=document.getElementById('airFill'),relayHud=document.getElementById('relayHud');
+function updateTidal(dt){
+  game.air=airStep(game.air,player.submerged,dt);
+  if(game.air===0){game.airTick+=dt;if(game.airTick>1){game.airTick=0;hurtFrom(8,null);}}
+  else game.airTick=0;
+  airHud.hidden=!player.submerged&&game.air>=.98;
+  airFill.style.transform='scaleX('+game.air+')';
+  airHud.classList.toggle('lowair',game.air<.24);
+  relayHud.textContent='潮汐站 '+world.relays.filter(r=>r.on).length+'/2';
+  const r=world.relays.find(r=>!r.on&&Math.hypot(r.x-player.pos.x,r.z-player.pos.z)<2.85&&Math.abs(r.y-player.pos.y)<1.65);
+  const button=document.getElementById('touchInteract');
+  if(IS_TOUCH)button.hidden=!r;
+  if(game.relayTarget!==r){game.relayTarget=r;game.relayMeter=0;}
+  game.relayMeter=relayProgress(game.relayMeter,!!r&&(keys.has('KeyE')||touch.interact),dt);
+  if(r && game.relayMeter>=1){tuneRelay(r);return '';}
+  if(game.air<.24)return IS_TOUCH?'氧气不足 · 按住上浮':'氧气不足 · 按住空格上浮';
+  if(r)return r.name+' · '+(IS_TOUCH?'按住校准':'长按 E 校准')+(game.relayMeter>0?' '+Math.floor(game.relayMeter*100)+'%':' / 回声脉冲瞬间校准');
+  return '';
+}
 function simStep(dt) {
   game.time += dt;
   elapsedRun += dt;
@@ -1653,15 +1733,17 @@ function simStep(dt) {
     0.10 + aliveN * 0.052 + (bossAlive ? 0.28 : 0) + (player.hp < 40 ? 0.16 : 0) + (game.slowmoT > 0 ? 0.08 : 0),
     0, 1
   );
+  bgm.adapt(bossAlive && game.boss.pos.distanceTo(player.pos)<27, moodTarget);
   game.musicMood = damp(game.musicMood, moodTarget, 1.6, dt);
   bgm.setIntensity(game.musicMood);
   bgm.setUnderwater(player.submerged);
+  const v=world.waterAt(player.pos.x,player.pos.z);
+  audio.setZone(player.pos.x<-17?'prism':player.pos.x>17?'undertow':player.pos.z<-33?'vault':'atrium',!!v);
 
   // 罗盘目标
   const targets = [];
-  if (bossAlive) {
-    targets.push({ pos: game.boss.pos, color: '#ff6a55', kind: 'boss' });
-
+  if (bossAlive) targets.push({ pos: game.boss.pos, color: '#ff6a55', kind: 'boss' });
+  if (game.exitActive) {
     targets.push({ pos: game.exitPos, color: game.exitUnlocked ? '#ffcf7a' : '#ff6a55', kind: 'exit' });
   } else {
     let best = null, bd = Infinity;
@@ -1685,13 +1767,13 @@ function simStep(dt) {
   game.playerYaw = look.yaw;
 
   // 交互提示
-  let prompt = '';
+  let prompt = updateTidal(dt);
   let nearPickup = null;
   for (const o of game.pickups) {
     const d = o.group.position.distanceTo(player.pos);
     if (d < 2.6) { nearPickup = o; break; }
   }
-  if (nearPickup) {
+  if (nearPickup && !prompt) {
     const label = nearPickup.kind === 'health' ? '生命包' : nearPickup.kind === 'ammo' ? '弹药' : GUNS[nearPickup.kind].name;
     prompt = '靠近拾取 · ' + label;
   }
@@ -1733,9 +1815,6 @@ function updateEnvironment(dt) {
   const t = game.time;
   const mat = materials();
   mat.water.uniforms.uTime.value = t;
-  mat.shaft.uniforms.uTime.value = t;
-  mat.caustic.map.offset.x = t * 0.014;
-  mat.caustic.map.offset.y = t * 0.011;
   // 水下 / 空中过渡
   submergeAmt = damp(submergeAmt, player.submerged ? 1 : 0, 6, dt);
   gradePass.uniforms.uSub.value = submergeAmt;
@@ -1753,56 +1832,57 @@ function updateEnvironment(dt) {
   // 水面：玩家尾迹 + 周期性环境反射
   const wm = mat.water;
   wm.uniforms.uPlayer.value.set(player.pos.x, player.pos.z);
+  wm.uniforms.uTide.value.set(world.relays[0].on?.22:1,world.relays[1].on?.22:1);
   const envTarget = settings.preset === 'ultra' ? 0.55 : settings.preset === 'high' ? 0.4 : 0.22;
   wm.uniforms.uEnvK.value = damp(wm.uniforms.uEnvK.value, envTarget, 2.5, dt);
   reflectionAcc += dt;
   const wantLiveReflect = (settings.preset === 'high' || settings.preset === 'ultra') && game.fps > 47;
-  if (reflectionAcc > 0.85 && game.state === 'playing' && (wantLiveReflect || !reflectionCaptured)) {
+  if (settings.preset!=='low' && reflectionAcc > 0.85 && game.state === 'playing' && (wantLiveReflect || !reflectionCaptured)) {
     reflectionAcc = 0;
     reflectionCaptured = true;
-    reflectionCam.position.set(camera.position.x, Math.max(WATER_Y + 1.05, camera.position.y), camera.position.z);
+    reflectionCam.position.set(camera.position.x, Math.max(.995, camera.position.y), camera.position.z);
     reflectionCam.update(renderer, scene);
   }
 }
 
-function animate() {
-  requestAnimationFrame(animate);
+function animate(single=false) {
+  if(single!==true)requestAnimationFrame(animate);
   renderer.info.reset();
-  const rawDt = Math.min(clock.getDelta(), 0.05);
-  fpsAcc += rawDt; fpsFrames++;
+  const elapsed=clock.getDelta();
+  const rawDt = Math.min(elapsed, 0.10);
+  fpsAcc += elapsed; fpsFrames++;
   if (fpsAcc > 0.4) { game.fps = fpsFrames / fpsAcc; fpsAcc = 0; fpsFrames = 0; }
 
   const dt = game.slowmoT > 0 ? rawDt * 0.35 : rawDt;
 
   if (game.state === 'playing') {
-    simStep(dt);
+    let remainder=dt;
+    while(remainder>0.000001 && game.state==='playing'){const q=Math.min(remainder,1/60);simStep(q);remainder-=q;}
     world.update(player.pos.x, player.pos.z);
-    lighting.update(dt, camera.position, player.submerged, camera);
     updateCamera(dt);
+    lighting.update(dt, camera.position, player.submerged, camera);
     updateEnvironment(dt);
     ui.updateHUD(game, rawDt);
     ui.el.hud.classList.remove('hidden');
   } else {
     // 空闲：世界保持渲染，轻微动画
-    game.time += rawDt;
+    if (game.state === 'title') game.time += rawDt;
     if (game.state === 'title') {
       cameraIdleT += rawDt;
-      const r = 7.5;
+      const r = 4.2;
       camera.position.set(Math.sin(cameraIdleT * 0.1) * r, 2.6, Math.cos(cameraIdleT * 0.1) * r + 2);
-      camera.lookAt(0, 1.6, 0);
+      camera.lookAt(0, 2.5, -15);
       look.yaw = camera.rotation.y;
     } else {
       updateCamera(rawDt);
     }
     world.update(camera.position.x, camera.position.z);
-    lighting.update(rawDt, camera.position, false, camera);
-    water.update(rawDt);
-    fx.update(rawDt, game.time);
-    updatePulseRings(rawDt);
-    updateEnvironment(rawDt);
-    if (game.state === 'dead' || game.state === 'win') {
-      enemies.update(rawDt * 0.3, player);
-    }
+    const cosmetic = game.state === 'title' || game.state === 'boot' ? rawDt : 0;
+    lighting.update(cosmetic, camera.position, false, camera);
+    water.update(cosmetic);
+    fx.update(cosmetic, game.time);
+    updatePulseRings(cosmetic);
+    updateEnvironment(cosmetic);
   }
 
   // 环境动画（碎片/出口/水面）
@@ -1816,9 +1896,9 @@ function animate() {
     game.exitMesh.rotation.y += dt * 0.3;
   }
 
-  game.drawCalls = renderer.info.render.calls;
-  if (NOPOST) renderer.render(scene, camera);
+  if (NOPOST || settings.preset==='low') renderer.render(scene, camera);
   else composer.render();
+  game.drawCalls = renderer.info.render.calls;
 }
 const NOPOST = QP.get('nopost') === '1';
 
@@ -1838,10 +1918,11 @@ function boot() {
   game._runSeed = seed;
   setupWorld(seed);
   player.pos.set(0, 0.1, 2);
+  buildShards(); buildExit(); buildWeaponCrates();
 
   // 淡出加载
   let pct = 0;
-  const steps = ['正在注水……', '铺贴瓷砖……', '点亮灯管……', '注入回声……', '校准 D&B 节拍……'];
+  const steps = ['读取潮汐档案……', '描绘水线……', '点亮穹顶……', '接入两座潮汐站……', '校准回声……'];
   const timer = setInterval(() => {
     pct += 0.2;
     ui.setLoading(Math.min(1, pct), steps[Math.min(steps.length - 1, Math.floor(pct * steps.length))]);
@@ -1854,17 +1935,20 @@ function boot() {
       updateMusicLabel();
     }
   }, 110);
-  animate();
+  if(QP.get('manual')==='1' && QP.get('debug')==='1')animate(true);else animate();
 }
 boot();
 
 // ============================================================
 //  调试钩子（无头测试用）
 // ============================================================
-window.__pc = {
+if(QP.get('debug')==='1')window.__pc = {
   game, world: () => world, player, weapons, enemies, ui, audio, settings, camera, bgm, scene, renderer,
   water: () => water, fx, lighting: () => lighting,
-  look,
+  look, touch,
+  render:()=>animate(true),
+  rawDraw:()=>{renderer.info.reset();renderer.render(scene,camera);return {calls:renderer.info.render.calls,tris:renderer.info.render.triangles};},
+  tune: (i)=>tuneRelay(world.relays[i]),
   pulse: () => useEchoPulse(),
   openJournal: () => openJournal(),
   closeJournal: () => closeJournal(),
@@ -1872,7 +1956,7 @@ window.__pc = {
   quest: () => game.quest,
   setState: (s) => { game.state = s; ui.showScreen(s === 'playing' ? 'none' : s); },
   startGame: () => { startRun(false); game.state = 'playing'; ui.showScreen('none'); },
-  step: (dt) => { if (game.state === 'playing') { simStep(dt); world.update(player.pos.x, player.pos.z); lighting.update(dt, camera.position, player.submerged, camera); updateCamera(dt); updateEnvironment(dt); ui.updateHUD(game, dt); } },
+  step: (dt) => { if (game.state === 'playing') {for(let t=0;t<Math.min(dt,.2);t+=1/60)simStep(Math.min(1/60,dt-t)); world.update(player.pos.x, player.pos.z); lighting.update(dt, camera.position, player.submerged, camera); updateCamera(dt); updateEnvironment(dt); ui.updateHUD(game, dt); } },
   teleport: (x, y, z) => { player.pos.set(x, y, z); player.vel.set(0, 0, 0); },
   setInput: (o) => { Object.assign(debugInput, o); debugInput.enabled = true; },
   clearInput: () => { debugInput.enabled = false; debugInput.fwd = debugInput.strafe = 0; debugInput.sprint = debugInput.up = debugInput.down = debugInput.fire = debugInput.aim = false; },

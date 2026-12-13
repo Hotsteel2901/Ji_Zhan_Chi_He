@@ -24,6 +24,78 @@ export class Collider {
   }
 }
 
+/** OBB: broadphase AABB, narrowphase in the mesh's local XZ coordinates. */
+export class OrientedCollider extends Collider {
+  constructor(x, y, z, hx, hy, hz, angle, tag) {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const wx = Math.abs(c) * hx + Math.abs(s) * hz, wz = Math.abs(s) * hx + Math.abs(c) * hz;
+    super(x - wx, y - hy, z - wz, x + wx, y + hy, z + wz, tag);
+    this.obb = { x, z, c, s, minX: -hx, maxX: hx, minZ: -hz, maxZ: hz, minY: y-hy, maxY: y+hy };
+  }
+  containsXZ(x, z, pad = 0) {
+    const b=this.obb, a=x-b.x, h=z-b.z;
+    return b.c*a-b.s*h >= b.minX-pad && b.c*a-b.s*h <= b.maxX+pad &&
+      b.s*a+b.c*h >= b.minZ-pad && b.s*a+b.c*h <= b.maxZ+pad;
+  }
+}
+
+const SKIN = 0.00035, EPS = 1e-8;
+function closest(p, a, b) { return Math.min(b,Math.max(a,p)); }
+function contact(x,z,r,b) {
+  const qx=x-closest(x,b.minX,b.maxX),qz=z-closest(z,b.minZ,b.maxZ),d=Math.hypot(qx,qz);
+  if(d>=r-EPS)return null;
+  if(d>EPS)return {nx:qx/d,nz:qz/d,depth:r-d};
+  const arr=[x-b.minX,b.maxX-x,z-b.minZ,b.maxZ-z],i=arr.indexOf(Math.min(...arr));
+  return {nx:i===0?-1:i===1?1:0,nz:i===2?-1:i===3?1:0,depth:r+arr[i]};
+}
+function sweepDisk(x,z,dx,dz,r,b) {
+  let best=null;
+  function hit(t,nx,nz){
+    if(t>=-EPS && t<=1 && nx*dx+nz*dz < -EPS && (!best || t<best.t)) best={t:Math.max(0,t),nx,nz};
+  }
+  if(Math.abs(dx)>EPS){
+    const nx=dx>0?-1:1,t=((nx<0?b.minX:b.maxX)+nx*r-x)/dx,side=z+dz*t;
+    if(side>=b.minZ && side<=b.maxZ)hit(t,nx,0);
+  }
+  if(Math.abs(dz)>EPS){
+    const nz=dz>0?-1:1,t=((nz<0?b.minZ:b.maxZ)+nz*r-z)/dz,side=x+dx*t;
+    if(side>=b.minX && side<=b.maxX)hit(t,0,nz);
+  }
+  const a=dx*dx+dz*dz;
+  if(a>EPS) for(const ix of [-1,1])for(const iz of [-1,1]){
+    const qx=x-(ix<0?b.minX:b.maxX),qz=z-(iz<0?b.minZ:b.maxZ);
+    const dot=qx*dx+qz*dz,disc=dot*dot-a*(qx*qx+qz*qz-r*r);
+    if(disc<0 || dot>=0)continue;
+    const t=(-dot-Math.sqrt(disc))/a, nx=(qx+dx*t)/r,nz=(qz+dz*t)/r;
+    if(nx*ix>=-EPS && nz*iz>=-EPS)hit(t,nx,nz);
+  }
+  return best;
+}
+function diskAgainst(c,x,z,dx,dz,r,recover=false){
+  const b=c.obb;
+  if(!b)return recover?contact(x,z,r,c):sweepDisk(x,z,dx,dz,r,c);
+  const a=x-b.x,h=z-b.z;
+  const lx=b.c*a-b.s*h,lz=b.s*a+b.c*h;
+  const hit=recover?contact(lx,lz,r,b):sweepDisk(lx,lz,b.c*dx-b.s*dz,b.s*dx+b.c*dz,r,b);
+  if(hit){const {nx,nz}=hit; hit.nx=b.c*nx+b.s*nz;hit.nz=-b.s*nx+b.c*nz;}
+  return hit;
+}
+/** Euclidean projection onto the intersection of outward contact half-planes. */
+export function clipMotion(x,z,normals){
+  const viable=(a,b)=>normals.every(n=>a*n.nx+b*n.nz>=-EPS);
+  if(viable(x,z))return [x,z];
+  let bx=0,bz=0,dist=x*x+z*z;
+  for(const n of normals){
+    const dot=x*n.nx+z*n.nz,a=x-dot*n.nx,b=z-dot*n.nz,err=dot*dot;
+    if(err<dist && viable(a,b)){bx=a;bz=b;dist=err;}
+  }
+  return [bx,bz];
+}
+export function clipVelocity(v,out){
+  if(out.normals?.length) [v.x,v.z]=clipMotion(v.x,v.z,out.normals);
+  if(out.headHit && v.y>0)v.y=0;
+}
+
 export class Ramp {
   constructor(x0, z0, x1, z1, axis, y0, y1, tag = 'ramp') {
     this.x0 = Math.min(x0, x1); this.x1 = Math.max(x0, x1);
@@ -173,6 +245,8 @@ export class CollisionWorld {
     const list = this.query(x - 0.9, z - 0.9, x + 0.9, z + 0.9);
     const limit = footY + stepUp;
     let bestY = -Infinity, bestTag = null;
+    const terrain = this.terrain?.(x,z);
+    if(terrain && terrain.y <= limit + 0.001){bestY=terrain.y;bestTag=terrain.tag;}
     for (const c of list) {
       if (c.ramp) {
         if (!c.containsXZ(x, z)) continue;
@@ -201,63 +275,49 @@ export class CollisionWorld {
   /** 玩家/敌人移动解算。pos 会被修改；返回碰撞信息 */
   moveAndCollide(pos, delta, r, h, stepUp, out = { hitX: false, hitZ: false, nx: 0, nz: 0, grounded: false, groundY: pos.y, headHit: false }) {
     out.hitX = out.hitZ = false; out.nx = out.nz = 0; out.headHit = false;
+    out.groundTag = null;
+    const normals = out.normals || (out.normals=[]);
+    normals.length=0;
     const startY = pos.y;
-
-    // ---- X / Z（圆形 vs AABB，最小平移量推出，避免大体积地板把玩家弹飞）----
-    const resolveCircle = (c) => {
-      if (c.ramp) {
-        const block = this._rampSideBlock(c, pos, r, h, startY, stepUp);
-        if (!block) return;
-        // 沿运动轴抬到坡体侧沿
-        if (delta.x > 0) { pos.x = c.x0 - r; out.nx -= 1; out.hitX = true; }
-        else if (delta.x < 0) { pos.x = c.x1 + r; out.nx += 1; out.hitX = true; }
-        if (delta.z > 0) { pos.z = c.z0 - r; out.nz -= 1; out.hitZ = true; }
-        else if (delta.z < 0) { pos.z = c.z1 + r; out.nz += 1; out.hitZ = true; }
-        return;
-      }
-      if (c.maxY <= startY + stepUp + 0.001) return;             // 台阶/地面，交给地面探测
-      if (pos.y + h <= c.minY + 0.001 || pos.y >= c.maxY - 0.001) return;
-      const nx = Math.max(c.minX, Math.min(pos.x, c.maxX));
-      const nz = Math.max(c.minZ, Math.min(pos.z, c.maxZ));
-      const dx = pos.x - nx, dz = pos.z - nz;
-      const d2 = dx * dx + dz * dz;
-      if (d2 >= r * r) return;
-      if (d2 > 1e-8) {
-        const d = Math.sqrt(d2);
-        const push = r - d;                                       // 小量 mtv
-        pos.x += dx / d * push;
-        pos.z += dz / d * push;
-        out.nx -= dx / d; out.nz -= dz / d;
-      } else {
-        // 圆心在盒内：沿最近面推出（单次不超过 2m，避免巨大地板把玩家弹飞）
-        const dl = pos.x - (c.minX - r), dr = (c.maxX + r) - pos.x;
-        const dn = pos.z - (c.minZ - r), df = (c.maxZ + r) - pos.z;
-        const m = Math.min(dl, dr, dn, df);
-        const cap = 2.0;
-        if (m === dl) { pos.x = Math.max(c.minX - r, pos.x - cap); out.nx -= 1; }
-        else if (m === dr) { pos.x = Math.min(c.maxX + r, pos.x + cap); out.nx += 1; }
-        else if (m === dn) { pos.z = Math.max(c.minZ - r, pos.z - cap); out.nz -= 1; }
-        else { pos.z = Math.min(c.maxZ + r, pos.z + cap); out.nz += 1; }
-      }
-      if (delta.x !== 0) out.hitX = true;
-      if (delta.z !== 0) out.hitZ = true;
+    const rampView = (c,x,z)=>c.ramp ? (this._rampSideBlock(c,{x,z},r,h,startY,stepUp) ? {
+      minX:c.x0,minZ:c.z0,maxX:c.x1,maxZ:c.z1,minY:-Infinity,maxY:Infinity
+    }:null) : (c.maxY>startY+stepUp+.001 && startY+h>c.minY+.001 && startY<c.maxY-.001?c:null);
+    const add = (hit)=>{
+      if(!normals.some(n=>n.nx*hit.nx+n.nz*hit.nz>.9999))normals.push({nx:hit.nx,nz:hit.nz});
+      out.nx+=hit.nx;out.nz+=hit.nz;
+      if(Math.abs(hit.nx)>.001)out.hitX=true;
+      if(Math.abs(hit.nz)>.001)out.hitZ=true;
     };
-
-    if (delta.x !== 0) {
-      pos.x += delta.x;
-      const list = this.query(pos.x - r - 0.05, pos.z - r - 0.05, pos.x + r + 0.05, pos.z + r + 0.05);
-      for (const c of list) resolveCircle(c);
+    // Only repair pre-existing overlap; normal wall contact never corrects by adding travel.
+    for(let i=0;i<4;i++){
+      let repair=null;
+      for(const c of this.query(pos.x-r,pos.z-r,pos.x+r,pos.z+r)){
+        const b=rampView(c,pos.x,pos.z);
+        if(!b)continue;
+        const hit=diskAgainst(b,pos.x,pos.z,0,0,r,true);
+        if(hit && (!repair || hit.depth<repair.depth))repair=hit;
+      }
+      if(!repair)break;
+      const d=Math.min(repair.depth+SKIN,r*.85);
+      pos.x+=repair.nx*d;pos.z+=repair.nz*d;add(repair);
     }
-    if (delta.z !== 0) {
-      pos.z += delta.z;
-      const list = this.query(pos.x - r - 0.05, pos.z - r - 0.05, pos.x + r + 0.05, pos.z + r + 0.05);
-      for (const c of list) resolveCircle(c);
-    }
-
-    // 二次修正：再迭代一轮消除角落穿插（同样使用有界 MTV）
-    {
-      const list = this.query(pos.x - r - 0.05, pos.z - r - 0.05, pos.x + r + 0.05, pos.z + r + 0.05);
-      for (const c of list) resolveCircle(c);
+    let dx=delta.x,dz=delta.z;
+    for(let i=0;i<6 && dx*dx+dz*dz>EPS*EPS;i++){
+      const x=pos.x,z=pos.z,tx=x+dx,tz=z+dz;
+      let t=1, hits=[];
+      for(const c of this.query(Math.min(x,tx)-r,Math.min(z,tz)-r,Math.max(x,tx)+r,Math.max(z,tz)+r)){
+        const b=rampView(c,tx,tz);
+        if(!b)continue;
+        const hit=diskAgainst(b,x,z,dx,dz,r);
+        if(!hit || hit.t>t+1e-7)continue;
+        if(hit.t<t-1e-7){hits=[]; t=hit.t;}
+        hits.push(hit);
+      }
+      if(!hits.length){pos.x=tx;pos.z=tz;break;}
+      const advance=Math.max(0,t-SKIN/Math.hypot(dx,dz));
+      pos.x+=dx*advance;pos.z+=dz*advance;
+      for(const hit of hits)add(hit);
+      [dx,dz]=clipMotion(dx*(1-t),dz*(1-t),normals);
     }
 
     // ---- Y ----
@@ -278,7 +338,7 @@ export class CollisionWorld {
       const list = this.query(pos.x - r, pos.z - r, pos.x + r, pos.z + r);
       for (const c of list) {
         if (c.ramp) continue;
-        if (!c.containsXZ(pos.x, pos.z, -0.02)) continue;
+        if (!diskAgainst(c,pos.x,pos.z,0,0,r,true)) continue;
         if (pos.y + h > c.minY && startY + h <= c.minY + 0.001) {
           pos.y = c.minY - h;
           out.headHit = true;
@@ -295,7 +355,7 @@ export class CollisionWorld {
     for (const c of list) {
       if (c.ramp) continue;
       if (c.maxY <= y + 0.06 || c.minY >= y + h) continue;
-      if (this._overlapCircleAABB(x, z, r, c)) return true;
+      if (diskAgainst(c,x,z,0,0,r,true)) return true;
     }
     return false;
   }
@@ -328,7 +388,7 @@ export class CollisionWorld {
             const h = rayRamp(origin, dir, c, maxDist);
             if (h && h.t < hit.t) { hit.hit = true; hit.t = h.t; hit.point = h.point; hit.normal = h.normal; hit.tag = c.tag; hit.collider = c; }
           } else {
-            const h = rayAABB(origin, dir, c, maxDist);
+            const h = c.obb ? rayOBB(origin,dir,c,maxDist) : rayAABB(origin, dir, c, maxDist);
             if (h && h.t < hit.t) { hit.hit = true; hit.t = h.t; hit.point = h.point; hit.normal = h.normal; hit.tag = c.tag; hit.collider = c; }
           }
         }
@@ -338,10 +398,22 @@ export class CollisionWorld {
       if (t > maxDist) break;
       if (hit.hit && t > hit.t) break;
     }
+    if(this.terrainRay && !opts.ignoreTerrain){
+      const ground=this.terrainRay(origin,dir,hit.t);
+      if(ground && ground.t<hit.t)Object.assign(hit,ground,{hit:true});
+    }
     return hit;
   }
 }
 
+function rayOBB(o,d,c,maxDist){
+  const b=c.obb,a=o.x-b.x,z=o.z-b.z;
+  const h=rayAABB({x:b.c*a-b.s*z,y:o.y,z:b.s*a+b.c*z},{x:b.c*d.x-b.s*d.z,y:d.y,z:b.s*d.x+b.c*d.z},b,maxDist);
+  if(!h)return null;
+  h.point.set(o.x+d.x*h.t,o.y+d.y*h.t,o.z+d.z*h.t);
+  const {x,y,z:nz}=h.normal;h.normal.set(b.c*x+b.s*nz,y,-b.s*x+b.c*nz);
+  return h;
+}
 const _min = new THREE.Vector3(), _max = new THREE.Vector3();
 export function rayAABB(o, d, c, maxDist = Infinity) {
   let tmin = 0, tmax = maxDist;
