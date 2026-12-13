@@ -112,6 +112,8 @@ body { font-family: var(--font); color: var(--text); user-select: none; -webkit-
 .loading-bar { height: 3px; background: rgba(120, 220, 240, 0.12); overflow: hidden; }
 .loading-fill { height: 100%; width: 0; background: linear-gradient(90deg, #2f8ea3, #8fe9ff); box-shadow: 0 0 18px rgba(120, 230, 255, 0.7); transition: width 0.25s ease; }
 .loading-text { margin-top: 16px; font-size: 12px; letter-spacing: 0.35em; color: var(--text-dim); }
+.startup-error { margin: 16px 0; color: var(--text); font-size: 14px; line-height: 1.65; }
+#startupRetry[hidden] { display: none; }
 
 /* ================= 主菜单 ================= */
 .title-wrap {

@@ -161,7 +161,9 @@
   <div class="loading-inner">
     <div class="brand-mark">激战池核 · POOLCORE</div>
     <div class="loading-bar"><div class="loading-fill" id="loadingFill"></div></div>
-    <div class="loading-text" id="loadingText">正在注水……</div>
+    <div class="loading-text" id="loadingText" role="status">正在注水……</div>
+    <div class="startup-error" id="startupError" role="alert" hidden></div>
+    <button class="btn" id="startupRetry" type="button" hidden>重新加载</button>
   </div>
 </div>
 
@@ -351,6 +353,10 @@
 
 <div id="toasts"></div>
 
-<script type="module" src="./game.mjs"></script>
+<script type="module">
+  import { showStartupError } from './src/startup.mjs';
+  import('./game.mjs').catch(error => showStartupError(error, document, location));
+</script>
+<noscript><p>需要启用 JavaScript 才能运行激战池核。</p></noscript>
 </body>
 </html>
