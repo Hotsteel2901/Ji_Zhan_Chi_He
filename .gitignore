@@ -15,6 +15,7 @@ test-drive.html
 # 本地日志
 *.log
 /node_modules/
-/vendor/
+/vendor/*
+!/vendor/three/
 /release/
 /dist/

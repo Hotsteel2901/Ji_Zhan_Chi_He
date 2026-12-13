@@ -4,6 +4,8 @@
 
 ## 运行
 
+**在线版**：[GitHub Pages](https://hotsteel2901.github.io/Ji_Zhan_Chi_He/)。Pages 从仓库根目录发布；仓库保留锁定的 Three.js 运行文件，不依赖 CDN。更新依赖时请在运行构建后提交 `vendor/three/` 的对应改动。
+
 **Web 包**：解压进入目录，运行 `python3 -m http.server 8000`，浏览器打开 `http://localhost:8000`。不要双击 HTML：浏览器会禁止 `file://` 导入 ES Modules 或载入音频。Web 包已经包含 Three.js 和全部 Ogg 文件，不需要 CDN/network 请求。需支持 WebGL 和 Web Audio 的浏览器；在设备过热或帧率低时，用设置里的「低」。移动设备打开部署到静态主机的同一包，不需要 APK。
 
 **源码**：
